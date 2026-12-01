@@ -30,6 +30,11 @@ import androidx.core.view.WindowInsetsCompat
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.PermissionStatus
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -57,6 +62,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainButton: TextView
     private lateinit var testButton: TextView
     private lateinit var launchState: TextView
+    private lateinit var homeStatus: TextView
+    private lateinit var homeConnect: TextView
+    private lateinit var homeList: LinearLayout
+    private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var camCont: CancellableContinuation<PermissionStatus>? = null
 
     private val camLauncher = registerForActivityResult(Wearables.RequestPermissionContract()) { r ->
@@ -130,6 +139,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HomeControl.attach(this) // before the screen starts, so Google's permission screen can open
         val prefs = getSharedPreferences("gg", Context.MODE_PRIVATE)
         btLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
 
@@ -163,6 +173,24 @@ class MainActivity : AppCompatActivity() {
             addView(statusSub, lp(6))
             addView(mainButton, lp(18))
             addView(testButton, lp(10))
+        }
+
+        // ----- Google Home: connect once, then a live list for testing without the glasses -----
+        homeStatus = label("Checking…", 14f, TEXT)
+        homeConnect = button("Connect Google Home", CYAN) {
+            ui.launch {
+                homeStatus.text = "Waiting for Google…"
+                val err = HomeControl.requestPermission()
+                if (err != null) toast("Google Home: $err")
+                refreshHome()
+            }
+        }
+        val homeRefresh = button("Refresh", null) { refreshHome() }
+        homeList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val homeCard = card(homeStatus).apply {
+            addView(homeList, lp(6))
+            addView(homeConnect, lp(12))
+            addView(homeRefresh, lp(10))
         }
 
         // ----- Gemini settings (saved as you type) -----
@@ -296,6 +324,8 @@ class MainActivity : AppCompatActivity() {
             addView(label("Gemini Glasses", 28f, TEXT, bold = true))
             addView(label("Gemini on your Meta Ray-Ban Display", 14f, VIOLET), lp(2))
             addView(statusCard, lp(18))
+            addView(section("Google Home"), lp(26))
+            addView(homeCard, lp(10))
             addView(section("Gemini"), lp(26))
             addView(settings, lp(10))
             addView(section("Open from glasses"), lp(26))
@@ -336,6 +366,59 @@ class MainActivity : AppCompatActivity() {
         AppLog.onChange = { logView.text = AppLog.text().ifEmpty { "Nothing yet." } }
         render(Glasses.link)
         AppLog.onChange?.invoke()
+        refreshHome()
+    }
+
+    override fun onDestroy() {
+        ui.cancel()
+        super.onDestroy()
+    }
+
+    /** Reads Google Home and shows every light and plug with a Turn on / Turn off button. */
+    private var homeJob: kotlinx.coroutines.Job? = null
+
+    private fun refreshHome() {
+        homeJob?.cancel()
+        homeJob = ui.launch { readHome() }
+    }
+
+    private suspend fun readHome() {
+        homeStatus.text = "Checking…"
+        val state = when {
+            !HomeControl.isConnected() -> HomeState.NotConnected
+            else -> try { HomeState.Loaded(HomeControl.devices()) } catch (e: Exception) {
+                AppLog.add("Home: read failed: ${e.message}"); HomeState.Failed(e.message ?: "error")
+            }
+        }
+        homeConnect.visibility = if (state == HomeState.NotConnected) View.VISIBLE else View.GONE
+        homeList.removeAllViews()
+        val first = homeView(state, showAll = true)
+        homeStatus.text = when (state) {
+            HomeState.NotConnected -> "Not connected. Tap Connect and pick your home."
+            is HomeState.Loaded -> {
+                val on = homeView(state, showAll = false).title
+                "Connected: ${state.devices.size} lights and plugs. $on"
+            }
+            else -> first.title
+        }
+        for (p in 0 until first.pageCount) for (r in homeView(state, showAll = true, page = p).rows) {
+            val action = when { r.canTurnOff -> "Turn off"; r.canTurnOn -> "Turn on"; else -> null }
+            val row = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label("${r.label} · ${r.status}", 15f, TEXT), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (action != null) addView(label(action, 14f, CYAN, bold = true).apply {
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    setOnClickListener {
+                        text = "…"
+                        ui.launch {
+                            if (!HomeControl.setOn(r.id, action == "Turn on")) toast("${r.label} didn't respond")
+                            refreshHome()
+                        }
+                    }
+                })
+            }
+            homeList.addView(row, lp(4))
+        }
     }
 
     override fun onStop() {
