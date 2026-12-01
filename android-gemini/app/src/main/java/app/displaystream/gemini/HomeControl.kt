@@ -47,9 +47,17 @@ object HomeControl : HomeSource {
     )
 
     private lateinit var client: HomeClient
+    private var appCtx: Context? = null
+
+    /** For the log: was the phone screen on? (Testing whether reads fail when it's off.) */
+    private fun screen(): String {
+        val pm = appCtx?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return "?"
+        return if (pm.isInteractive) "screen on" else "screen off"
+    }
     private val sdkDevices = java.util.concurrent.ConcurrentHashMap<String, SdkDevice>()
 
     fun init(context: Context) {
+        appCtx = context.applicationContext
         val registry = FactoryRegistry(traits = listOf(OnOff), types = TYPES)
         client = Home.getClient(context.applicationContext, HomeConfig(coroutineContext = Dispatchers.IO, factoryRegistry = registry))
     }
@@ -70,13 +78,19 @@ object HomeControl : HomeSource {
     } catch (e: Exception) { log("Home: permission check failed: ${e.message}"); false }
 
     /** Reads every light and plug in the first home. Throws on failure or after 10 s. */
-    override suspend fun devices(): List<HomeDevice> = withTimeout(10_000) {
-        val structure = client.structures().list().firstOrNull() ?: error("no home found")
-        val all = structure.devices().list()
+    override suspend fun devices(): List<HomeDevice> = try { readAll() } catch (e: Exception) {
+        log("Home: read failed (${screen()}): ${e.message}")
+        throw e
+    }
+
+    private suspend fun readAll(): List<HomeDevice> = withTimeout(10_000) {
+        // The SDK's first answer can be empty while it's still connecting; wait for a real one.
+        val structure = client.structures().first { it.isNotEmpty() }.first()
+        val all = structure.devices().first { it.isNotEmpty() }
         val found = coroutineScope { all.map { d -> async { read(d) } }.awaitAll() }.filterNotNull()
         sdkDevices.clear()
         found.forEach { (sdk, dev) -> sdkDevices[dev.id] = sdk }
-        log("Home: read ${found.size} lights/plugs of ${all.size} devices; on: ${found.count { it.second.isOn == true }}")
+        log("Home: read ${found.size} lights/plugs of ${all.size} devices; on: ${found.count { it.second.isOn == true }} (${screen()})")
         found.map { it.second }.sortedWith(compareBy({ it.room ?: "" }, { it.name.lowercase() }))
     }
 
@@ -106,7 +120,7 @@ object HomeControl : HomeSource {
             withTimeout(8_000) { val t = onOffOf(d) ?: error("no on/off"); if (on) t.on() else t.off() }
             log("Home: ${d.name} -> ${if (on) "on" else "off"}")
             true
-        } catch (e: Exception) { log("Home: ${d.name} -> ${if (on) "on" else "off"} failed: ${e.message}"); false }
+        } catch (e: Exception) { log("Home: ${d.name} -> ${if (on) "on" else "off"} failed (${screen()}): ${e.message}"); false }
     }
 
     /** Turns off every light and plug that isn't known-off. Returns how many failed. */

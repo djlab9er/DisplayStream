@@ -54,7 +54,13 @@ class HomeModelTest {
         val v = homeView(HomeState.Loaded(listOf(dev("Den Lamp", false, online = false), dev("Couch lamp", false))), showAll = false)
         assertEquals(listOf("Den Lamp"), v.rows.map { it.label })
         assertEquals("offline", v.rows[0].status)
-        assertNotEquals("All off ✓", v.title)
+        assertEquals("HOME — 1 offline", v.title)
+    }
+
+    @Test fun onAndOffline_countedSeparately() {
+        val v = homeView(HomeState.Loaded(listOf(dev("Couch lamp", true), dev("table lamp", true), dev("lamp", false, online = false))), showAll = false)
+        assertEquals("HOME — 2 on, 1 offline", v.title)
+        assertEquals(3, v.rows.size)
     }
 
     @Test fun unknownState_isListed() {

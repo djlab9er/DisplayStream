@@ -47,8 +47,16 @@ fun homeView(state: HomeState, showAll: Boolean, page: Int = 0): HomeView {
     val title = when {
         showAll -> "HOME — all devices"
         attention.isEmpty() -> "All off ✓"
-        attention.size == 1 -> "HOME — 1 thing on"
-        else -> "HOME — ${attention.size} things on"
+        else -> {
+            // Offline devices are counted separately: they may or may not be on.
+            val on = attention.count { it.online }
+            val offline = attention.size - on
+            when {
+                offline == 0 -> if (on == 1) "HOME — 1 thing on" else "HOME — $on things on"
+                on == 0 -> "HOME — $offline offline"
+                else -> "HOME — $on on, $offline offline"
+            }
+        }
     }
 
     val nameCounts = devices.groupingBy { it.name }.eachCount()

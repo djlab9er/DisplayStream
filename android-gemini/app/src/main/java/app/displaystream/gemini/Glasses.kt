@@ -380,7 +380,7 @@ object Glasses {
         scope.launch {
             homeState = if (!HomeControl.isConnected()) HomeState.NotConnected else try {
                 HomeState.Loaded(HomeControl.devices())
-            } catch (e: Exception) { say("Home: read failed: ${e.message}"); HomeState.Failed(e.message ?: "error") }
+            } catch (e: Exception) { HomeState.Failed(e.message ?: "error") }
             val loaded = homeState as? HomeState.Loaded
             val stuck = loaded?.devices?.filter { d -> check[d.id]?.let { want -> d.isOn != want } == true }.orEmpty()
             homeNote = when {

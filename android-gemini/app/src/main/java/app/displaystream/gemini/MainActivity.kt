@@ -387,7 +387,7 @@ class MainActivity : AppCompatActivity() {
         val state = when {
             !HomeControl.isConnected() -> HomeState.NotConnected
             else -> try { HomeState.Loaded(HomeControl.devices()) } catch (e: Exception) {
-                AppLog.add("Home: read failed: ${e.message}"); HomeState.Failed(e.message ?: "error")
+                HomeState.Failed(e.message ?: "error")
             }
         }
         homeConnect.visibility = if (state == HomeState.NotConnected) View.VISIBLE else View.GONE
