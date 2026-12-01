@@ -8,6 +8,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Google Home APIs SDK (not on Google Maven). Kept in a private repo; never commit it here (public).
+      - uses: actions/checkout@v4
+        with:
+          repository: djlab9er/home-sdk
+          token: ${{ secrets.HOME_SDK_TOKEN }}
+          path: android-gemini/home-sdk
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
@@ -16,7 +22,7 @@ jobs:
         working-directory: android-gemini
         run: |
           set +e
-          gradle --no-daemon assembleDebug > build.log 2>&1
+          gradle --no-daemon testDebugUnitTest assembleDebug > build.log 2>&1
           code=$?
           if [ $code -ne 0 ]; then
             grep -E -A6 "^e: |error:|What went wrong|FAILED" build.log | grep -v "^> Task" | head -25 | while IFS= read -r l; do echo "::error::${l:0:380}"; done
