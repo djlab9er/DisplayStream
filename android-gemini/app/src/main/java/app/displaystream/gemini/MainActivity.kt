@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeStatus: TextView
     private lateinit var homeConnect: TextView
     private lateinit var homeList: LinearLayout
+    private lateinit var homeWakeButton: TextView
     private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var camCont: CancellableContinuation<PermissionStatus>? = null
 
@@ -186,11 +187,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val homeRefresh = button("Refresh", null) { refreshHome() }
+        // Lets Devices on the glasses wake the phone screen (Google Home only answers while the app is in use).
+        homeWakeButton = button("Allow waking the screen for Devices", AMBER) {
+            try { startActivity(HomeWake.settingsIntent(this)) } catch (e: Exception) { toast("Open Settings → Apps → Special app access → Full-screen notifications") }
+        }
         homeList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val homeCard = card(homeStatus).apply {
             addView(homeList, lp(6))
             addView(homeConnect, lp(12))
             addView(homeRefresh, lp(10))
+            addView(homeWakeButton, lp(10))
         }
 
         // ----- Gemini settings (saved as you type) -----
@@ -353,6 +359,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        App.foreground = true
         Glasses.onStatus = { l -> runOnUiThread { render(l) } }
         // Meta's permission prompt must be launched from a live, visible screen.
         Glasses.requestPermission = { perm ->
@@ -383,6 +390,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun readHome() {
+        homeWakeButton.visibility = if (HomeWake.allowed()) View.GONE else View.VISIBLE
         homeStatus.text = "Checking…"
         val state = when {
             !HomeControl.isConnected() -> HomeState.NotConnected
@@ -422,6 +430,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        App.foreground = false
         Glasses.onStatus = null
         Glasses.requestPermission = null
         AppLog.onChange = null

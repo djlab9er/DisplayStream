@@ -378,6 +378,7 @@ object Glasses {
         homeNote = note
         devicesScreen()
         scope.launch {
+            HomeWake.hold()
             homeState = if (!HomeControl.isConnected()) HomeState.NotConnected else try {
                 HomeState.Loaded(HomeControl.devices())
             } catch (e: Exception) { HomeState.Failed(e.message ?: "error") }
@@ -414,7 +415,7 @@ object Glasses {
                         onClick = { say("Tap received: all off"); mainHandler.post { allOff() } }, actionRole = ActionRole.PRIMARY)
                     if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
                         onClick = { mainHandler.post { homeShowAll = !homeShowAll; homePage = 0; homeNote = null; devicesScreen() } })
-                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { home() } })
+                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { HomeWake.release("back"); home() } })
                 }
                 if (v.pageCount > 1) buttonGroup {
                     button("Next (${v.page + 1}/${v.pageCount})", style = ButtonStyle.SECONDARY,
@@ -430,6 +431,7 @@ object Glasses {
         homeNote = "Turning ${r.label} ${if (on) "on" else "off"}…"
         devicesScreen()
         scope.launch {
+            HomeWake.hold()
             val ok = HomeControl.setOn(r.id, on)
             delay(2_000) // give Google Home a moment to report the new state
             homeWorking = false
@@ -443,6 +445,7 @@ object Glasses {
         homeNote = "Turning everything off…"
         devicesScreen()
         scope.launch {
+            HomeWake.hold()
             val failed = try { HomeControl.allOff() } catch (e: Exception) { say("Home: all off failed: ${e.message}"); -1 }
             say("Home: all off, $failed failed")
             delay(2_000)
