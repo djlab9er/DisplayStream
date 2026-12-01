@@ -352,6 +352,102 @@ object Glasses {
             text("GEMINI", style = TextStyle.HEADING)
             text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
             actions()
+            buttonGroup {
+                button("Devices", style = ButtonStyle.SECONDARY, onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
+            }
+        }
+    }
+
+    // ----- Devices: Google Home lights and plugs (see HomeModel.kt / HomeControl.kt) -----
+    private var homeState: HomeState = HomeState.Loading
+    private var homeShowAll = false
+    private var homePage = 0
+    /** A one-line note under the title, e.g. "Couch lamp didn't respond". */
+    private var homeNote: String? = null
+    /** True while a command is being sent, so double taps don't stack up. */
+    private var homeWorking = false
+
+    private fun openDevices() {
+        homeShowAll = false; homePage = 0; homeNote = null
+        loadDevices()
+    }
+
+    /** Reads Google Home fresh and redraws. [check] = device ids and the state they should now be in. */
+    private fun loadDevices(check: Map<String, Boolean> = emptyMap(), note: String? = null) {
+        homeState = HomeState.Loading
+        homeNote = note
+        devicesScreen()
+        scope.launch {
+            homeState = if (!HomeControl.isConnected()) HomeState.NotConnected else try {
+                HomeState.Loaded(HomeControl.devices())
+            } catch (e: Exception) { say("Home: read failed: ${e.message}"); HomeState.Failed(e.message ?: "error") }
+            val loaded = homeState as? HomeState.Loaded
+            val stuck = loaded?.devices?.filter { d -> check[d.id]?.let { want -> d.isOn != want } == true }.orEmpty()
+            homeNote = when {
+                stuck.size == 1 -> "${stuck[0].name} didn't respond"
+                stuck.size > 1 -> "${stuck.size} didn't respond"
+                else -> note?.takeIf { it.contains("didn't respond") }
+            }
+            devicesScreen()
+        }
+    }
+
+    private fun devicesScreen() {
+        val v = homeView(homeState, homeShowAll, homePage)
+        homePage = v.page
+        val note = homeNote
+        show {
+            flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
+                text(v.title, style = TextStyle.HEADING)
+                if (note != null) text(note, style = TextStyle.BODY, color = TextColor.SECONDARY)
+                v.rows.forEach { r ->
+                    val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
+                    if (action == null) text("${r.label} · ${r.status}", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                    else buttonGroup {
+                        button("${r.label} · ${r.status} → ${if (action) "On" else "Off"}", style = ButtonStyle.SECONDARY,
+                            onClick = { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } })
+                    }
+                }
+                buttonGroup {
+                    if (v.showRetry) button("Retry", style = ButtonStyle.PRIMARY, onClick = { mainHandler.post { loadDevices() } }, actionRole = ActionRole.PRIMARY)
+                    else if (v.showTurnAllOff) button("Turn all off", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                        onClick = { say("Tap received: all off"); mainHandler.post { allOff() } }, actionRole = ActionRole.PRIMARY)
+                    if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
+                        onClick = { mainHandler.post { homeShowAll = !homeShowAll; homePage = 0; homeNote = null; devicesScreen() } })
+                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { home() } })
+                }
+                if (v.pageCount > 1) buttonGroup {
+                    button("Next (${v.page + 1}/${v.pageCount})", style = ButtonStyle.SECONDARY,
+                        onClick = { mainHandler.post { homePage++; devicesScreen() } })
+                }
+            }
+        }
+    }
+
+    private fun switchDevice(r: Row, on: Boolean) {
+        if (homeWorking) { say("Ignored: still switching"); return }
+        homeWorking = true
+        homeNote = "Turning ${r.label} ${if (on) "on" else "off"}…"
+        devicesScreen()
+        scope.launch {
+            val ok = HomeControl.setOn(r.id, on)
+            delay(2_000) // give Google Home a moment to report the new state
+            homeWorking = false
+            loadDevices(check = mapOf(r.id to on), note = if (ok) null else "${r.label} didn't respond")
+        }
+    }
+
+    private fun allOff() {
+        if (homeWorking) { say("Ignored: still switching"); return }
+        homeWorking = true
+        homeNote = "Turning everything off…"
+        devicesScreen()
+        scope.launch {
+            val failed = try { HomeControl.allOff() } catch (e: Exception) { say("Home: all off failed: ${e.message}"); -1 }
+            say("Home: all off, $failed failed")
+            delay(2_000)
+            homeWorking = false
+            loadDevices(note = if (failed != 0) "Some didn't respond" else null)
         }
     }
 
