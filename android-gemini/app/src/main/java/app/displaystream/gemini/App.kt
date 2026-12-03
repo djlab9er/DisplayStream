@@ -5,11 +5,6 @@ import android.content.Context
 import com.meta.wearable.dat.core.Wearables
 
 class App : Application() {
-    companion object {
-        /** True while the phone app's main screen is open (set by MainActivity). */
-        @Volatile var foreground = false
-    }
-
     override fun onCreate() {
         super.onCreate()
         Wearables.initialize(this)

@@ -18,7 +18,9 @@ import com.google.home.matter.standard.ExtendedColorLightDevice
 import com.google.home.matter.standard.OnOff
 import com.google.home.matter.standard.OnOffLightDevice
 import com.google.home.matter.standard.OnOffPluginUnitDevice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -75,11 +77,13 @@ object HomeControl : HomeSource {
 
     override suspend fun isConnected(): Boolean = try {
         withTimeout(5_000) { client.hasPermissions().first { it != PermissionsState.PERMISSIONS_STATE_UNINITIALIZED } } == PermissionsState.GRANTED
+    } catch (e: TimeoutCancellationException) { log("Home: permission check timed out"); false
+    } catch (e: CancellationException) { throw e // the caller moved on; don't report "not connected"
     } catch (e: Exception) { log("Home: permission check failed: ${e.message}"); false }
 
     /** Reads every light and plug in the first home. Throws on failure or after 10 s. */
     override suspend fun devices(): List<HomeDevice> = try { readAll() } catch (e: Exception) {
-        log("Home: read failed (${screen()}): ${e.message}")
+        if (e !is CancellationException || e is TimeoutCancellationException) log("Home: read failed (${screen()}): ${e.message}")
         throw e
     }
 
@@ -88,7 +92,7 @@ object HomeControl : HomeSource {
         val structure = client.structures().first { it.isNotEmpty() }.first()
         val all = structure.devices().first { it.isNotEmpty() }
         val found = coroutineScope { all.map { d -> async { read(d) } }.awaitAll() }.filterNotNull()
-        sdkDevices.clear()
+        // Not cleared first: the phone app and the glasses share this map, and a command may be in flight.
         found.forEach { (sdk, dev) -> sdkDevices[dev.id] = sdk }
         log("Home: read ${found.size} lights/plugs of ${all.size} devices; on: ${found.count { it.second.isOn == true }} (${screen()})")
         found.map { it.second }.sortedWith(compareBy({ it.room ?: "" }, { it.name.lowercase() }))
@@ -105,14 +109,25 @@ object HomeControl : HomeSource {
         else -> null
     }
 
-    private suspend fun read(d: SdkDevice): Pair<SdkDevice, HomeDevice>? = try {
-        val onOff = onOffOf(d)
-        if (onOff == null) null else {
+    private fun isLightOrPlug(d: SdkDevice) =
+        d.has(ExtendedColorLightDevice) || d.has(ColorTemperatureLightDevice) || d.has(DimmableLightDevice) ||
+            d.has(OnOffLightDevice) || d.has(DimmablePlugInUnitDevice) || d.has(OnOffPluginUnitDevice)
+
+    /** A light or plug whose state can't be read is kept with an unknown state ("?"), never dropped, so the lens can't wrongly say "All off". */
+    private suspend fun read(d: SdkDevice): Pair<SdkDevice, HomeDevice>? {
+        if (!isLightOrPlug(d)) return null
+        val id = d.id.toString()
+        return try {
+            val onOff = onOffOf(d)
             val state = d.sourceConnectivity.connectivityState
-            val room = try { d.room()?.name } catch (_: Exception) { null }
-            d to HomeDevice(id = d.id.toString(), name = d.name, room = room, isOn = onOff.onOff, online = state != ConnectivityState.OFFLINE)
+            val room = try { d.room()?.name } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            d to HomeDevice(id = id, name = d.name, room = room, isOn = onOff?.onOff, online = state != ConnectivityState.OFFLINE)
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) {
+            log("Home: couldn't read ${d.name}: ${e.message}")
+            d to HomeDevice(id = id, name = d.name, room = null, isOn = null, online = true)
         }
-    } catch (e: Exception) { log("Home: couldn't read ${d.name}: ${e.message}"); null }
+    }
 
     override suspend fun setOn(id: String, on: Boolean): Boolean {
         val d = sdkDevices[id] ?: run { log("Home: unknown device $id"); return false }
@@ -120,7 +135,10 @@ object HomeControl : HomeSource {
             withTimeout(8_000) { val t = onOffOf(d) ?: error("no on/off"); if (on) t.on() else t.off() }
             log("Home: ${d.name} -> ${if (on) "on" else "off"}")
             true
-        } catch (e: Exception) { log("Home: ${d.name} -> ${if (on) "on" else "off"} failed (${screen()}): ${e.message}"); false }
+        } catch (e: Exception) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            log("Home: ${d.name} -> ${if (on) "on" else "off"} failed (${screen()}): ${e.message}"); false
+        }
     }
 
     /** Turns off every light and plug that isn't known-off. Returns how many failed. */

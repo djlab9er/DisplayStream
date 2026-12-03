@@ -347,13 +347,16 @@ object Glasses {
         scope.launch { delay(afterMs); if (v == screenVersion && current === c) show(content = c) }
     }
 
-    private fun home(note: String? = null) = show {
-        flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
-            text("GEMINI", style = TextStyle.HEADING)
-            text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-            actions()
-            buttonGroup {
-                button("Devices", style = ButtonStyle.SECONDARY, onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
+    private fun home(note: String? = null) {
+        leaveDevices()
+        show {
+            flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
+                text("GEMINI", style = TextStyle.HEADING)
+                text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                actions()
+                buttonGroup {
+                    button("Devices", style = ButtonStyle.SECONDARY, onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
+                }
             }
         }
     }
@@ -366,9 +369,23 @@ object Glasses {
     private var homeNote: String? = null
     /** True while a command is being sent, so double taps don't stack up. */
     private var homeWorking = false
+    /** True while the lens is meant to show Devices; late results never redraw over another screen. */
+    private var onDevices = false
+    /** The one running Devices read/command; cancelled when leaving Devices or starting a new one. */
+    private var homeJob: Job? = null
+
+    /** Leave Devices: stop its work and let the phone screen page close. */
+    private fun leaveDevices() {
+        if (!onDevices && homeJob == null) return
+        onDevices = false
+        homeJob?.cancel(); homeJob = null
+        homeWorking = false
+        HomeWake.release("left Devices")
+    }
 
     private fun openDevices() {
         homeShowAll = false; homePage = 0; homeNote = null
+        onDevices = true
         loadDevices()
     }
 
@@ -377,7 +394,8 @@ object Glasses {
         homeState = HomeState.Loading
         homeNote = note
         devicesScreen()
-        scope.launch {
+        homeJob?.cancel()
+        homeJob = scope.launch {
             HomeWake.hold()
             homeState = if (!HomeControl.isConnected()) HomeState.NotConnected else try {
                 HomeState.Loaded(HomeControl.devices())
@@ -395,6 +413,7 @@ object Glasses {
     }
 
     private fun devicesScreen() {
+        if (!onDevices) return
         val v = homeView(homeState, homeShowAll, homePage)
         homePage = v.page
         val note = homeNote
@@ -416,7 +435,7 @@ object Glasses {
                         onClick = { say("Tap received: all off"); mainHandler.post { allOff() } }, actionRole = ActionRole.PRIMARY)
                     if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
                         onClick = { mainHandler.post { homeShowAll = !homeShowAll; homePage = 0; homeNote = null; devicesScreen() } })
-                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { HomeWake.release("back"); home() } })
+                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { home() } })
                 }
                 if (v.pageCount > 1) buttonGroup {
                     button("Next (${v.page + 1}/${v.pageCount})", style = ButtonStyle.SECONDARY,
@@ -431,7 +450,8 @@ object Glasses {
         homeWorking = true
         homeNote = "Turning ${r.label} ${if (on) "on" else "off"}…"
         devicesScreen()
-        scope.launch {
+        homeJob?.cancel()
+        homeJob = scope.launch {
             HomeWake.hold()
             val ok = HomeControl.setOn(r.id, on)
             delay(2_000) // give Google Home a moment to report the new state
@@ -445,7 +465,8 @@ object Glasses {
         homeWorking = true
         homeNote = "Turning everything off…"
         devicesScreen()
-        scope.launch {
+        homeJob?.cancel()
+        homeJob = scope.launch {
             HomeWake.hold()
             val failed = try { HomeControl.allOff() } catch (e: Exception) { say("Home: all off failed: ${e.message}"); -1 }
             say("Home: all off, $failed failed")
@@ -544,6 +565,7 @@ object Glasses {
         val voice = mode == Mode.SPEAK
         say("Tap received: ${if (followUp) "Follow-up" else mode.name.lowercase()}")
         if (busy) { say("Ignored: still working on the last request"); return }
+        leaveDevices()
         val s = session ?: run { say("Not connected"); return }
         if (display == null) { say("Display not ready"); return }
         if (apiKey().isBlank()) { home("Add your Gemini key in the phone app."); return }

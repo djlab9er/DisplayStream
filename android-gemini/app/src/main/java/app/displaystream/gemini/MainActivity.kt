@@ -359,7 +359,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        App.foreground = true
         Glasses.onStatus = { l -> runOnUiThread { render(l) } }
         // Meta's permission prompt must be launched from a live, visible screen.
         Glasses.requestPermission = { perm ->
@@ -430,7 +429,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        App.foreground = false
         Glasses.onStatus = null
         Glasses.requestPermission = null
         AppLog.onChange = null
