@@ -40,4 +40,7 @@ dependencies {
     implementation("com.meta.wearable:mwdat-core:1.0.1")
     implementation("com.meta.wearable:mwdat-camera:1.0.1")
     implementation("com.meta.wearable:mwdat-display:1.0.1")
+    implementation("com.google.android.gms:play-services-home:17.12.0")
+    implementation("com.google.android.gms:play-services-home-types:17.12.0")
+    testImplementation("junit:junit:4.13.2")
 }
