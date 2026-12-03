@@ -75,7 +75,7 @@ object HomeWake {
         val c = ctx ?: return
         main.removeCallbacks(closeTask)
         main.postDelayed(closeTask, IDLE_MS)
-        if (visible.value) return
+        if (visible.value && !locked()) return
         val pm = c.getSystemService(PowerManager::class.java)
         val km = c.getSystemService(KeyguardManager::class.java)
         if (pm.isInteractive && !km.isKeyguardLocked && App.foreground) return // the phone app is open: nothing to do
@@ -94,8 +94,18 @@ object HomeWake {
             .build()
         c.getSystemService(NotificationManager::class.java).notify(NOTE_ID, n)
         val shown = withTimeoutOrNull(4_000) { visible.first { it } } != null
-        if (!shown) log("Home: the screen page didn't open (${state(c)})")
+        if (!shown) { log("Home: the screen page didn't open (${state(c)})"); return }
+        // Google Home only answers while the phone is unlocked. The page asks Android to dismiss the lock screen,
+        // which works without a PIN while a trusted device (the glasses, via Extend Unlock) keeps the phone unlocked.
+        val unlocked = withTimeoutOrNull(4_000) { this@HomeWake.unlocked.first { it } } != null
+        log(if (unlocked) "Home: phone unlocked" else "Home: phone still locked (${state(c)})")
     }
+
+    /** True once the lock screen is out of the way. */
+    val unlocked = MutableStateFlow(false)
+
+    /** For the lens message when a read fails. */
+    fun locked(): Boolean = ctx?.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
     /** Closes the screen page (leaving Devices, or idle). */
     fun release(why: String) {
@@ -113,7 +123,7 @@ object HomeWake {
     }
 
     internal fun gone(a: Activity) {
-        if (activity === a) { activity = null; visible.value = false }
+        if (activity === a) { activity = null; visible.value = false; unlocked.value = false }
     }
 }
 
@@ -135,7 +145,18 @@ class HomeWakeActivity : Activity() {
         })
     }
 
-    override fun onResume() { super.onResume(); HomeWake.shown(this) }
+    override fun onResume() {
+        super.onResume()
+        HomeWake.shown(this)
+        val km = getSystemService(KeyguardManager::class.java)
+        if (!km.isKeyguardLocked) { HomeWake.unlocked.value = true; return }
+        HomeWake.unlocked.value = false
+        km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() { HomeWake.log("Home: lock screen dismissed"); HomeWake.unlocked.value = true }
+            override fun onDismissCancelled() { HomeWake.log("Home: lock screen dismiss cancelled") }
+            override fun onDismissError() { HomeWake.log("Home: lock screen dismiss error (needs PIN?)") }
+        })
+    }
     override fun onPause() { HomeWake.gone(this); super.onPause() }
     override fun onDestroy() { HomeWake.gone(this); super.onDestroy() }
 }

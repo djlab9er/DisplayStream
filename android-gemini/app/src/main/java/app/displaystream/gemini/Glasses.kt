@@ -387,6 +387,7 @@ object Glasses {
             homeNote = when {
                 stuck.size == 1 -> "${stuck[0].name} didn't respond"
                 stuck.size > 1 -> "${stuck.size} didn't respond"
+                homeState is HomeState.Failed && HomeWake.locked() -> "Phone is locked. Unlock it, or check Extend Unlock."
                 else -> note?.takeIf { it.contains("didn't respond") }
             }
             devicesScreen()
