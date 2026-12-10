@@ -12,9 +12,11 @@ android {
         targetSdk = 36
         versionCode = 2
         versionName = "0.2"
-        // Developer Mode credentials: "0" works for personal use on your own glasses.
-        manifestPlaceholders["mwdat_application_id"] = "0"
-        manifestPlaceholders["mwdat_client_token"] = "0"
+        // Meta credentials. With no project set, "0" = Developer Mode (personal use on your own glasses).
+        // CI fills these from the MWDAT_APP_ID / MWDAT_CLIENT_TOKEN secrets (Wearables Developer Center
+        // project, needed for "Hey Meta, start Gemini"). Never commit the client token: this repo is public.
+        manifestPlaceholders["mwdat_application_id"] = System.getenv("MWDAT_APP_ID")?.trim()?.takeIf { it.isNotEmpty() } ?: "0"
+        manifestPlaceholders["mwdat_client_token"] = System.getenv("MWDAT_CLIENT_TOKEN")?.trim()?.takeIf { it.isNotEmpty() } ?: "0"
     }
     // A fixed debug key, so each new build installs over the last one (no uninstall, settings kept).
     signingConfigs {

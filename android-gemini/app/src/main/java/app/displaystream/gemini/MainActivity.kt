@@ -9,7 +9,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.content.Intent
 import android.os.Bundle
+import com.meta.wearable.dat.core.voiceinvocations.isVoiceInvocationsIntent
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -143,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         HomeControl.attach(this) // before the screen starts, so Google's permission screen can open
         val prefs = getSharedPreferences("gg", Context.MODE_PRIVATE)
         btLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+        if (savedInstanceState == null) voiceLaunch(intent)
 
         // ----- Status card: the one thing you tap day to day -----
         statusDot = View(this).apply { background = rounded(GREY, 6) }
@@ -355,6 +358,20 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(scroll)
 
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        voiceLaunch(intent)
+    }
+
+    /** "Hey Meta, start Gemini": Meta AI opens this screen with a marked intent. Start the glasses like the launcher does. */
+    private fun voiceLaunch(i: Intent?) {
+        if (i == null || !isVoiceInvocationsIntent(i)) return
+        AppLog.add("Hey Meta: opened the app")
+        KeepAliveService.start(this)
+        Glasses.launchFromGlasses()
     }
 
     override fun onStart() {
