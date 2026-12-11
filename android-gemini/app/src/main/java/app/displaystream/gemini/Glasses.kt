@@ -440,8 +440,9 @@ object Glasses {
                     val tap: (() -> Unit)? = if (action == null) null else {
                         { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } }
                     }
+                    // Offline/unknown rows can't be tapped: no frosted strip, so they recede behind the live ones.
                     flexBox(direction = Direction.ROW, gap = 12, crossAlignment = Alignment.CENTER, padding = 14,
-                        background = FlexBoxBackground.CARD, onClick = tap) {
+                        background = if (tap != null) FlexBoxBackground.CARD else FlexBoxBackground.NONE, onClick = tap) {
                         text(titleCase(r.label), style = TextStyle.BODY,
                             color = if (action == null) TextColor.SECONDARY else TextColor.PRIMARY, flexGrow = 1f, flexShrink = 1f)
                         text(titleCase(r.status), style = TextStyle.BODY, color = TextColor.SECONDARY)
@@ -450,7 +451,7 @@ object Glasses {
                 buttonGroup {
                     if (v.showRetry) button("Retry", style = ButtonStyle.PRIMARY, iconName = IconName.TWO_ARROWS_CLOCKWISE,
                         onClick = { mainHandler.post { loadDevices() } }, actionRole = ActionRole.PRIMARY)
-                    else if (v.showTurnAllOff) button("Turn all off", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                    else if (v.showTurnAllOff) button(onCount().let { if (it > 0) "Turn all off ($it)" else "Turn all off" }, style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                         onClick = { say("Tap received: all off"); mainHandler.post { allOff() } })
                     if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
                         iconName = IconName.THREE_HORIZONTAL_LINES,
@@ -522,6 +523,9 @@ object Glasses {
             }
         }
     }
+
+    /** How many lights/plugs are on right now (for the "Turn all off (N)" label). */
+    private fun onCount(): Int = (homeState as? HomeState.Loaded)?.devices?.count { it.isOn == true } ?: 0
 
     /** "bed board light" → "Bed Board Light" (only the first letter of each word changes). */
     private fun titleCase(t: String) = t.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.titlecase() } }
