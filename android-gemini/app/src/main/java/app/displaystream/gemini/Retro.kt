@@ -44,7 +44,7 @@ object Retro {
         Mode.TRANSLATE -> Badge.TRANSLATE
     }
 
-    /** Synthwave title: chrome "GEMINI" over a striped sunset sun rising from a neon grid. 480×150. */
+    /** Synthwave title: chrome "GEMINI" over a striped sunset sun rising from a neon grid. 480×112 (trimmed ~25%: lit pixels cost battery and glow in dim rooms). */
     fun banner(): Bitmap = bannerCache ?: synchronized(this) {
         bannerCache ?: drawBanner().also { bannerCache = it }
     }
@@ -53,14 +53,14 @@ object Retro {
     fun badge(b: Badge): Bitmap = synchronized(badgeCache) { badgeCache.getOrPut(b) { drawBadge(b) } }
 
     private fun drawBanner(): Bitmap {
-        val w = 480; val h = 150
+        val w = 480; val h = 112
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.BLACK)
-        val horizon = 114f
+        val horizon = 86f
 
         // Sun: a half disc with a sunset gradient, cut by horizontal bands that get thicker towards the horizon.
-        val cx = w / 2f; val r = 58f
+        val cx = w / 2f; val r = 42f
         val sun = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, horizon - r, 0f, horizon, YELLOW, PINK, Shader.TileMode.CLAMP)
         }
@@ -68,19 +68,20 @@ object Retro {
         c.clipRect(0f, 0f, w.toFloat(), horizon)
         c.drawCircle(cx, horizon, r, sun)
         val gap = Paint().apply { color = Color.BLACK }
-        var y = horizon - 30f; var band = 2f
-        while (y < horizon) { c.drawRect(cx - r, y, cx + r, y + band, gap); y += band + 6f; band += 1.6f }
+        var y = horizon - 22f; var band = 1.6f
+        while (y < horizon) { c.drawRect(cx - r, y, cx + r, y + band, gap); y += band + 5f; band += 1.3f }
         c.restore()
 
         // Neon grid floor: horizontal lines bunching towards the horizon, lines fanning out from a vanishing point.
-        val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PINK; strokeWidth = 2f; style = Paint.Style.STROKE }
-        val glow = Paint(grid).apply { strokeWidth = 5f; alpha = 90; maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL) }
+        // Grid kept dim (alpha) so the floor reads as a hint, not a bright slab.
+        val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PINK; strokeWidth = 2f; style = Paint.Style.STROKE; alpha = 150 }
+        val glow = Paint(grid).apply { strokeWidth = 5f; alpha = 60; maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL) }
         c.drawLine(0f, horizon, w.toFloat(), horizon, glow)
-        c.drawLine(0f, horizon, w.toFloat(), horizon, grid.apply { color = CYAN })
-        grid.color = PINK
+        c.drawLine(0f, horizon, w.toFloat(), horizon, grid.apply { color = CYAN; alpha = 220 })
+        grid.color = PINK; grid.alpha = 140
         var t = 1f
         while (true) {
-            val gy = horizon + (h - horizon) * (t * t) / 16f
+            val gy = horizon + (h - horizon) * (t * t) / 12f
             if (gy > h) break
             c.drawLine(0f, gy, w.toFloat(), gy, grid)
             t += 1f
@@ -93,14 +94,14 @@ object Retro {
         // Title: chrome gradient letters with a cyan glow, over the sun.
         val text = "GEMINI"
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = bold; textSize = 64f; textAlign = Paint.Align.CENTER; letterSpacing = 0.12f
+            typeface = bold; textSize = 50f; textAlign = Paint.Align.CENTER; letterSpacing = 0.12f
         }
-        val ty = 58f
-        val glowText = Paint(tp).apply { color = CYAN; maskFilter = BlurMaskFilter(10f, BlurMaskFilter.Blur.NORMAL) }
+        val ty = 46f
+        val glowText = Paint(tp).apply { color = CYAN; maskFilter = BlurMaskFilter(8f, BlurMaskFilter.Blur.NORMAL) }
         c.drawText(text, cx, ty, glowText)
-        val outline = Paint(tp).apply { color = VIOLET; style = Paint.Style.STROKE; strokeWidth = 6f }
+        val outline = Paint(tp).apply { color = VIOLET; style = Paint.Style.STROKE; strokeWidth = 5f }
         c.drawText(text, cx, ty, outline)
-        tp.shader = LinearGradient(0f, ty - 50f, 0f, ty + 4f,
+        tp.shader = LinearGradient(0f, ty - 40f, 0f, ty + 3f,
             intArrayOf(Color.WHITE, CYAN, 0xFF2A6BFF.toInt(), Color.WHITE),
             floatArrayOf(0f, 0.45f, 0.55f, 1f), Shader.TileMode.CLAMP)
         c.drawText(text, cx, ty, tp)
