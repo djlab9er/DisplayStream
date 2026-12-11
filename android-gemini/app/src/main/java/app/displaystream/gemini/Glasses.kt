@@ -36,6 +36,9 @@ import com.meta.wearable.dat.display.views.FlexBoxBackground
 import com.meta.wearable.dat.display.views.IconName
 import com.meta.wearable.dat.display.views.TextColor
 import com.meta.wearable.dat.display.views.TextStyle
+import com.meta.wearable.dat.display.views.Alignment
+import com.meta.wearable.dat.display.views.IconStyle
+import com.meta.wearable.dat.display.views.FlexBoxScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -349,13 +352,18 @@ object Glasses {
 
     private fun home(note: String? = null) {
         leaveDevices()
+        val banner = Retro.banner()
         show {
-            flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
-                text("GEMINI", style = TextStyle.HEADING)
-                text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                actions()
-                buttonGroup {
-                    button("Devices", style = ButtonStyle.SECONDARY, onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
+            flexBox(direction = Direction.COLUMN, gap = 6) {
+                // Retro title art floats above the frosted card (its black parts are see-through on the lens).
+                image(bitmap = banner, sizePreset = ImageSize.FILL)
+                flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
+                    text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                    actions()
+                    buttonGroup {
+                        button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                            onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
+                    }
                 }
             }
         }
@@ -417,9 +425,12 @@ object Glasses {
         val v = homeView(homeState, homeShowAll, homePage)
         homePage = v.page
         val note = homeNote
+        val badge = Retro.badge(Retro.Badge.DEVICES)
         show {
+            flexBox(direction = Direction.COLUMN, gap = 6) {
+            image(bitmap = badge, sizePreset = ImageSize.FILL)
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
-                text(v.title, style = TextStyle.HEADING)
+                header(IconName.HOUSE, v.title)
                 if (note != null) text(note, style = TextStyle.BODY, color = TextColor.SECONDARY)
                 v.rows.forEach { r ->
                     val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
@@ -430,17 +441,19 @@ object Glasses {
                     }
                 }
                 buttonGroup {
-                    if (v.showRetry) button("Retry", style = ButtonStyle.PRIMARY, onClick = { mainHandler.post { loadDevices() } }, actionRole = ActionRole.PRIMARY)
-                    else if (v.showTurnAllOff) button("Turn all off", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                    if (v.showRetry) button("Retry", style = ButtonStyle.PRIMARY, iconName = IconName.TWO_ARROWS_CLOCKWISE,
+                        onClick = { mainHandler.post { loadDevices() } }, actionRole = ActionRole.PRIMARY)
+                    else if (v.showTurnAllOff) button("Turn all off", style = ButtonStyle.PRIMARY, iconName = IconName.LIGHT_BULB,
                         onClick = { say("Tap received: all off"); mainHandler.post { allOff() } }, actionRole = ActionRole.PRIMARY)
-                    if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
+                    if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY, iconName = IconName.EYE,
                         onClick = { mainHandler.post { homeShowAll = !homeShowAll; homePage = 0; homeNote = null; devicesScreen() } })
-                    button("Back", style = ButtonStyle.SECONDARY, onClick = { mainHandler.post { home() } })
+                    button("Back", style = ButtonStyle.SECONDARY, iconName = IconName.ARROW_LEFT, onClick = { mainHandler.post { home() } })
                 }
                 if (v.pageCount > 1) buttonGroup {
-                    button("Next (${v.page + 1}/${v.pageCount})", style = ButtonStyle.SECONDARY,
+                    button("Next (${v.page + 1}/${v.pageCount})", style = ButtonStyle.SECONDARY, iconName = IconName.CARET_RIGHT,
                         onClick = { mainHandler.post { homePage++; devicesScreen() } })
                 }
+            }
             }
         }
     }
@@ -478,41 +491,64 @@ object Glasses {
 
     private fun com.meta.wearable.dat.display.views.FlexBoxScope.actions() {
         buttonGroup {
-            button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+            button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
                 onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
-            button("Look", style = ButtonStyle.SECONDARY, onClick = { ask(Mode.LOOK) })
-            button("Translate", style = ButtonStyle.SECONDARY, onClick = { ask(Mode.TRANSLATE) })
+            button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
+            button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
         }
     }
 
-    private fun status(title: String, sub: String? = null) = show {
-        flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
-            text(title, style = TextStyle.HEADING)
-            if (sub != null) text(sub, style = TextStyle.BODY, color = TextColor.SECONDARY)
+    /** Status screens stay text + icon only (no pictures): they appear while the camera/mic are busy. */
+    private fun status(title: String, sub: String? = null) {
+        val icon = when {
+            title.startsWith("GET READY") || title.startsWith("LISTENING") -> IconName.SPEECH_BUBBLE
+            title.startsWith("READING") -> IconName.GLOBE_WESTERN_HEMISPHERE
+            title.startsWith("LOOK") || title.startsWith("TAKING PHOTO") -> IconName.EYE
+            title.startsWith("THINKING") -> IconName.STAR_CIRCLE_TRIANGLE_AI
+            else -> IconName.SMART_GLASSES
+        }
+        show {
+            flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
+                header(icon, title)
+                if (sub != null) text(sub, style = TextStyle.BODY, color = TextColor.SECONDARY)
+            }
+        }
+    }
+
+    /** Icon + heading on one line. */
+    private fun FlexBoxScope.header(icon: IconName, title: String) {
+        flexBox(direction = Direction.ROW, gap = 12, crossAlignment = Alignment.CENTER) {
+            icon(name = icon, style = IconStyle.FILLED)
+            text(title, style = TextStyle.HEADING, flexShrink = 1f)
         }
     }
 
     private fun answer(a: Answer) {
         answerShown = false; answerPending = a
+        val badge = Retro.badge(Retro.badgeFor(lastMode))
         show(isAnswer = true, content = {
-        flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
+        flexBox(direction = Direction.COLUMN, gap = 6) {
+        image(bitmap = badge, sizePreset = ImageSize.FILL)
+        flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
             text(a.headline, style = TextStyle.HEADING)
             a.bullets.forEach { text(it, style = TextStyle.BODY) }
             buttonGroup {
                 val home = { say("Tap received: home"); mainHandler.post { home() }; Unit }
                 if (lastPictures.isNotEmpty()) {
-                    button("Pictures (${lastPictures.size})", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                    button("Pictures (${lastPictures.size})", style = ButtonStyle.PRIMARY, iconName = IconName.MOUNTAIN_SQUARE_STACKED,
                         onClick = { say("Tap received: pictures"); mainHandler.post { gallery(0) } }, actionRole = ActionRole.PRIMARY)
-                    if (lastJpeg != null) button("Follow-up", style = ButtonStyle.SECONDARY, onClick = { ask(Mode.SPEAK, followUp = true) })
-                    button("Home", style = ButtonStyle.SECONDARY, onClick = home)
+                    if (lastJpeg != null) button("Follow-up", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE,
+                        onClick = { ask(Mode.SPEAK, followUp = true) })
+                    button("Home", style = ButtonStyle.SECONDARY, iconName = IconName.HOUSE, onClick = home)
                 } else if (lastJpeg != null) {
-                    button("Follow-up", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                    button("Follow-up", style = ButtonStyle.PRIMARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE,
                         onClick = { ask(Mode.SPEAK, followUp = true) }, actionRole = ActionRole.PRIMARY)
-                    button("Home", style = ButtonStyle.SECONDARY, onClick = home)
+                    button("Home", style = ButtonStyle.SECONDARY, iconName = IconName.HOUSE, onClick = home)
                 } else {
-                    button("Home", style = ButtonStyle.PRIMARY, onClick = home, actionRole = ActionRole.PRIMARY)
+                    button("Home", style = ButtonStyle.PRIMARY, iconName = IconName.HOUSE, onClick = home, actionRole = ActionRole.PRIMARY)
                 }
             }
+        }
         }
         })
     }
@@ -544,9 +580,9 @@ object Glasses {
                 text("${p.label}  ${(i % n) + 1}/$n", style = TextStyle.BODY)
                 if (p.caption.isNotEmpty()) text(p.caption, style = TextStyle.META, color = TextColor.SECONDARY)
                 buttonGroup {
-                    button("Next", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                    button("Next", style = ButtonStyle.PRIMARY, iconName = IconName.CARET_RIGHT,
                         onClick = { mainHandler.post { gallery(i + 1) } }, actionRole = ActionRole.PRIMARY)
-                    button("Back", style = ButtonStyle.SECONDARY,
+                    button("Back", style = ButtonStyle.SECONDARY, iconName = IconName.ARROW_LEFT,
                         onClick = { mainHandler.post { lastAnswer?.let { answer(it) } ?: home() } })
                 }
             }
