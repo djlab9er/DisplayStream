@@ -432,20 +432,29 @@ object Glasses {
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
                 header(IconName.HOUSE, v.title)
                 if (note != null) text(note, style = TextStyle.BODY, color = TextColor.SECONDARY)
+                // One frosted strip per device: name on the left, status on the right (easier to scan than
+                // centred buttons). Tapping a strip switches that device. Nothing is the "primary" action, so
+                // focus starts on the first device rather than on Turn all off (one stray pinch turned everything off).
                 v.rows.forEach { r ->
                     val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
-                    if (action == null) text("${r.label} · ${r.status}", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                    else buttonGroup {
-                        button("${r.label} · ${r.status} → ${if (action) "On" else "Off"}", style = ButtonStyle.SECONDARY,
-                            onClick = { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } })
+                    val tap: (() -> Unit)? = if (action == null) null else {
+                        { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } }
+                    }
+                    // Offline/unknown rows can't be tapped: no frosted strip, so they recede behind the live ones.
+                    flexBox(direction = Direction.ROW, gap = 12, crossAlignment = Alignment.CENTER, padding = 14,
+                        background = if (tap != null) FlexBoxBackground.CARD else FlexBoxBackground.NONE, onClick = tap) {
+                        text(titleCase(r.label), style = TextStyle.BODY,
+                            color = if (action == null) TextColor.SECONDARY else TextColor.PRIMARY, flexGrow = 1f, flexShrink = 1f)
+                        text(titleCase(r.status), style = TextStyle.BODY, color = TextColor.SECONDARY)
                     }
                 }
                 buttonGroup {
                     if (v.showRetry) button("Retry", style = ButtonStyle.PRIMARY, iconName = IconName.TWO_ARROWS_CLOCKWISE,
                         onClick = { mainHandler.post { loadDevices() } }, actionRole = ActionRole.PRIMARY)
-                    else if (v.showTurnAllOff) button("Turn all off", style = ButtonStyle.PRIMARY, iconName = IconName.LIGHT_BULB,
-                        onClick = { say("Tap received: all off"); mainHandler.post { allOff() } }, actionRole = ActionRole.PRIMARY)
-                    if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY, iconName = IconName.EYE,
+                    else if (v.showTurnAllOff) button(onCount().let { if (it > 0) "Turn all off ($it)" else "Turn all off" }, style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                        onClick = { say("Tap received: all off"); mainHandler.post { allOff() } })
+                    if (homeState is HomeState.Loaded) button(if (homeShowAll) "On only" else "Show all", style = ButtonStyle.SECONDARY,
+                        iconName = IconName.THREE_HORIZONTAL_LINES,
                         onClick = { mainHandler.post { homeShowAll = !homeShowAll; homePage = 0; homeNote = null; devicesScreen() } })
                     button("Back", style = ButtonStyle.SECONDARY, iconName = IconName.ARROW_LEFT, onClick = { mainHandler.post { home() } })
                 }
@@ -514,6 +523,12 @@ object Glasses {
             }
         }
     }
+
+    /** How many lights/plugs are on right now (for the "Turn all off (N)" label). */
+    private fun onCount(): Int = (homeState as? HomeState.Loaded)?.devices?.count { it.isOn == true } ?: 0
+
+    /** "bed board light" → "Bed Board Light" (only the first letter of each word changes). */
+    private fun titleCase(t: String) = t.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.titlecase() } }
 
     /** Icon + heading on one line. */
     private fun FlexBoxScope.header(icon: IconName, title: String) {
