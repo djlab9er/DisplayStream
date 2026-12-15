@@ -37,6 +37,48 @@ object Retro {
     private val bold: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     private var bannerCache: Bitmap? = null
     private val badgeCache = HashMap<Badge, Bitmap>()
+    private val chipCache = HashMap<LightColor, Bitmap>()
+
+    /** The colour each light preset is drawn in on the lens. */
+    fun chipColor(c: LightColor): Int = when (c) {
+        LightColor.WARM -> 0xFFFFB766.toInt()
+        LightColor.COOL -> 0xFFB8E4FF.toInt()
+        LightColor.RED -> 0xFFFF3B30.toInt()
+        LightColor.ORANGE -> 0xFFFF8A00.toInt()
+        LightColor.YELLOW -> 0xFFFFD60A.toInt()
+        LightColor.GREEN -> 0xFF34D35C.toInt()
+        LightColor.BLUE -> 0xFF2F7BFF.toInt()
+        LightColor.PURPLE -> 0xFFB04DFF.toInt()
+    }
+
+    /**
+     * A colour choice for a light's screen: the name inside a see-through pill outlined and faintly tinted in that
+     * colour (black shows as see-through on the lens, so the tint reads as translucent). 180×64.
+     */
+    fun colorChip(c: LightColor): Bitmap = synchronized(chipCache) { chipCache.getOrPut(c) { drawChip(c) } }
+
+    private fun drawChip(lc: LightColor): Bitmap {
+        val w = 180; val h = 64
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.BLACK)
+        val col = chipColor(lc)
+        val pill = RectF(8f, 8f, w - 8f, h - 8f)
+        val r = pill.height() / 2f
+        // Soft glow, faint tint, then the ring: a translucent coloured halo around the name.
+        c.drawRoundRect(pill, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = col; style = Paint.Style.STROKE; strokeWidth = 7f; alpha = 90
+            maskFilter = BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL)
+        })
+        c.drawRoundRect(pill, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; alpha = 45 })
+        c.drawRoundRect(pill, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; style = Paint.Style.STROKE; strokeWidth = 3f; alpha = 200 })
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = 24f; textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        c.drawText(lc.label, w / 2f, h / 2f - (tp.descent() + tp.ascent()) / 2f, tp)
+        return bmp
+    }
 
     fun badgeFor(mode: Mode): Badge = when (mode) {
         Mode.LOOK -> Badge.LOOK
