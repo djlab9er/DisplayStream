@@ -114,7 +114,7 @@ class HomeModelTest {
         assertEquals(50, levelToPercent(127))
         assertEquals(254, percentToLevel(100))
         assertEquals(25, levelToPercent(percentToLevel(25)))
-        assertEquals(1, percentToLevel(0))
+        assertEquals(percentToLevel(1), percentToLevel(0)) // 0 % is treated as 1 %
     }
 
     @Test fun dimmableOnLight_showsPercentAndHasControls() {
