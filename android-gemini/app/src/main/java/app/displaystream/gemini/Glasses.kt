@@ -435,7 +435,13 @@ object Glasses {
                 // One frosted strip per device: name on the left, status on the right (easier to scan than
                 // centred buttons). Tapping a strip switches that device. Nothing is the "primary" action, so
                 // focus starts on the first device rather than on Turn all off (one stray pinch turned everything off).
+                var lastRoom: String? = null
                 v.rows.forEach { r ->
+                    // Room heading above each group, like the Google Home app (repeats at the top of a new page).
+                    if (r.room != lastRoom) {
+                        text(r.room.uppercase(), style = TextStyle.META, color = TextColor.SECONDARY)
+                        lastRoom = r.room
+                    }
                     val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
                     val tap: (() -> Unit)? = if (action == null) null else {
                         { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } }

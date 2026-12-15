@@ -15,7 +15,10 @@ sealed interface HomeState {
     data class Loaded(val devices: List<HomeDevice>) : HomeState
 }
 
-data class Row(val id: String, val label: String, val status: String, val canTurnOff: Boolean, val canTurnOn: Boolean)
+/** [room] is the device's Google Home room, or "Other". Rows come grouped by room (rooms A–Z, "Other" last). */
+data class Row(val id: String, val label: String, val status: String, val canTurnOff: Boolean, val canTurnOn: Boolean, val room: String = OTHER_ROOM)
+
+const val OTHER_ROOM = "Other"
 
 data class HomeView(
     val title: String,
@@ -59,16 +62,18 @@ fun homeView(state: HomeState, showAll: Boolean, page: Int = 0): HomeView {
         }
     }
 
-    val nameCounts = devices.groupingBy { it.name }.eachCount()
-    val rows = listed.map { d ->
-        val label = if ((nameCounts[d.name] ?: 0) > 1 && d.room != null) "${d.name} (${d.room})" else d.name
+    // Grouped like the Google Home app: rooms A–Z, devices without a room last, names A–Z within a room.
+    val grouped = listed.sortedWith(compareBy({ it.room.isNullOrBlank() }, { it.room?.lowercase() ?: "" }, { it.name.lowercase() }))
+    val rows = grouped.map { d ->
+        val label = d.name
         val status = when {
             !d.online -> "offline"
             d.isOn == null -> "?"
             d.isOn -> "On"
             else -> "Off"
         }
-        Row(d.id, label, status, canTurnOff = d.online && d.isOn != false, canTurnOn = d.online && d.isOn != true)
+        Row(d.id, label, status, canTurnOff = d.online && d.isOn != false, canTurnOn = d.online && d.isOn != true,
+            room = d.room?.takeIf { it.isNotBlank() } ?: OTHER_ROOM)
     }
 
     val pageCount = maxOf(1, (rows.size + PAGE_SIZE - 1) / PAGE_SIZE)

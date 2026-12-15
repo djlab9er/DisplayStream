@@ -425,7 +425,12 @@ class MainActivity : AppCompatActivity() {
             }
             else -> first.title
         }
+        var lastRoom: String? = null
         for (p in 0 until first.pageCount) for (r in homeView(state, showAll = true, page = p).rows) {
+            if (r.room != lastRoom) {
+                homeList.addView(label(r.room, 13f, CYAN, bold = true), lp(if (lastRoom == null) 4 else 14))
+                lastRoom = r.room
+            }
             val action = when { r.canTurnOff -> "Turn off"; r.canTurnOn -> "Turn on"; else -> null }
             val row = LinearLayout(this@MainActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL

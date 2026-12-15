@@ -13,7 +13,7 @@ class HomeModelTest {
     @Test fun loadedWithTwoOn_listsOnlyThoseTwo() {
         val v = homeView(HomeState.Loaded(listOf(dev("Couch lamp", true), dev("bedroom fan", true), dev("Den Lamp", false))), showAll = false)
         assertEquals("HOME — 2 things on", v.title)
-        assertEquals(listOf("Couch lamp", "bedroom fan"), v.rows.map { it.label })
+        assertEquals(listOf("bedroom fan", "Couch lamp"), v.rows.map { it.label })
         assertTrue(v.rows.all { it.status == "On" && it.canTurnOff })
         assertTrue(v.showTurnAllOff)
     }
@@ -71,9 +71,19 @@ class HomeModelTest {
         assertNotEquals("All off ✓", v.title)
     }
 
-    @Test fun duplicateNames_showRoom() {
-        val v = homeView(HomeState.Loaded(listOf(dev("lamp", true, "Den"), dev("lamp", true, "Bedroom"), dev("Couch lamp", true, "Den"))), showAll = false)
-        assertEquals(listOf("lamp (Den)", "lamp (Bedroom)", "Couch lamp"), v.rows.map { it.label })
+    @Test fun groupedByRoom_roomsAlphabetical_noRoomLast() {
+        val v = homeView(HomeState.Loaded(listOf(
+            dev("Couch lamp", true, "Living Room"), dev("lamp", true), dev("bedroom fan", true, "Bedroom"),
+            dev("Basement lights", true, "Basement"),
+        )), showAll = false)
+        assertEquals(listOf("Basement lights", "bedroom fan", "Couch lamp", "lamp"), v.rows.map { it.label })
+        assertEquals(listOf("Basement", "Bedroom", "Living Room", "Other"), v.rows.map { it.room })
+    }
+
+    @Test fun duplicateNames_groupedUnderTheirRooms() {
+        val v = homeView(HomeState.Loaded(listOf(dev("lamp", true, "Den"), dev("lamp", true, "Bedroom"))), showAll = false)
+        assertEquals(listOf("lamp", "lamp"), v.rows.map { it.label })
+        assertEquals(listOf("Bedroom", "Den"), v.rows.map { it.room })
     }
 
     @Test fun showAll_listsEverythingWithState() {
