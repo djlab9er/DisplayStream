@@ -558,14 +558,20 @@ object Glasses {
                 }
                 if (colors.isNotEmpty()) {
                     text("COLOUR", style = TextStyle.META, color = TextColor.SECONDARY)
+                    // Each colour is a picture of its name inside a translucent ring of that colour (the lens can't
+                    // colour buttons, but images can be any colour). Three per row; each is its own pinch target.
                     colors.chunked(3).forEach { group ->
-                        buttonGroup {
+                        flexBox(direction = Direction.ROW, gap = 8) {
                             group.forEach { c ->
-                                button(c.label, style = ButtonStyle.SECONDARY, onClick = {
+                                flexBox(direction = Direction.COLUMN, padding = 2, background = FlexBoxBackground.CARD, flexGrow = 1f, onClick = {
                                     say("Tap received: ${d.name} ${c.label}")
                                     mainHandler.post { lightCommand("${c.label}…") { HomeControl.setColor(d.id, c) } }
-                                })
+                                }) {
+                                    image(bitmap = Retro.colorChip(c), sizePreset = ImageSize.FILL)
+                                }
                             }
+                            // Keep the last row's chips the same size as the others.
+                            repeat(3 - group.size) { flexBox(flexGrow = 1f) {} }
                         }
                     }
                 }
