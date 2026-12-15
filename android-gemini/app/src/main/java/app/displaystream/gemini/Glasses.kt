@@ -497,10 +497,15 @@ object Glasses {
     /** The light whose screen is open (null = the Devices list). */
     private var homeLightId: String? = null
 
-    private fun lightDevice(): HomeDevice? = (homeState as? HomeState.Loaded)?.devices?.firstOrNull { it.id == homeLightId }
+    /** Last known data for the open light, so its screen stays up while Google Home is re-read after a command. */
+    private var lastLight: HomeDevice? = null
+
+    private fun lightDevice(): HomeDevice? =
+        (homeState as? HomeState.Loaded)?.devices?.firstOrNull { it.id == homeLightId }?.also { lastLight = it }
+            ?: lastLight?.takeIf { it.id == homeLightId && homeState !is HomeState.Loaded }
 
     private fun openLight(id: String) {
-        homeLightId = id; homeNote = null
+        homeLightId = id; homeNote = null; lastLight = null
         devicesScreen()
     }
 
@@ -512,11 +517,10 @@ object Glasses {
 
     private fun lightScreen() {
         val d = lightDevice() ?: run { homeLightId = null; devicesScreen(); return }
-        val note = homeNote
+        val note = homeNote ?: if (homeState is HomeState.Failed) "Couldn't reach Google Home" else null
         val badge = Retro.badge(Retro.Badge.DEVICES)
         val pct = d.level
         val status = when {
-            homeState !is HomeState.Loaded -> "Checking…"
             !d.online -> "Offline"
             d.isOn == null -> "?"
             d.isOn != true -> "Off"
