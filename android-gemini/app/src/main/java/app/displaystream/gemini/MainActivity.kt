@@ -445,9 +445,33 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 })
+                val dev = (state as? HomeState.Loaded)?.devices?.firstOrNull { it.id == r.id }
+                if (r.hasControls && dev != null) addView(label("Colours", 14f, CYAN, bold = true).apply {
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    setOnClickListener { showLightOptions(dev) }
+                })
             }
             homeList.addView(row, lp(4))
         }
+    }
+
+    /** Brightness and colour presets for one light (same choices as the lens). */
+    private fun showLightOptions(d: HomeDevice) {
+        val levels = if (d.dimmable) BRIGHTNESS_PRESETS else emptyList()
+        val colors = colorsFor(d)
+        val names = levels.map { "Brightness $it%" } + colors.map { it.label }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(d.name)
+            .setItems(names.toTypedArray()) { _, i ->
+                ui.launch {
+                    val ok = if (i < levels.size) HomeControl.setLevel(d.id, levels[i]) else HomeControl.setColor(d.id, colors[i - levels.size])
+                    if (!ok) toast("${d.name} didn't respond")
+                    kotlinx.coroutines.delay(1_500)
+                    refreshHome()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun onStop() {

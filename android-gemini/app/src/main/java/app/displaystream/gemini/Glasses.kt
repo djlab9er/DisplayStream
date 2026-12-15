@@ -195,6 +195,7 @@ object Glasses {
     /** Drops everything tied to the current session so the next connect() starts from a clean slate. */
     private fun cleanup() {
         sessionJob?.cancel(); sessionJob = null
+        homeLightId = null
         session = null; display = null; current = null; busy = false; standaloneOk = null; sessionScope = null
         displayUp.value = false
         mark(Link.OFF)
@@ -386,13 +387,14 @@ object Glasses {
     private fun leaveDevices() {
         if (!onDevices && homeJob == null) return
         onDevices = false
+        closeLight()
         homeJob?.cancel(); homeJob = null
         homeWorking = false
         HomeWake.release("left Devices")
     }
 
     private fun openDevices() {
-        homeShowAll = false; homePage = 0; homeNote = null
+        homeShowAll = false; homePage = 0; homeNote = null; homeLightId = null
         onDevices = true
         loadDevices()
     }
@@ -422,6 +424,7 @@ object Glasses {
 
     private fun devicesScreen() {
         if (!onDevices) return
+        if (homeLightId != null) { lightScreen(); return }
         val v = homeView(homeState, homeShowAll, homePage)
         homePage = v.page
         val note = homeNote
@@ -443,8 +446,10 @@ object Glasses {
                         lastRoom = r.room
                     }
                     val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
-                    val tap: (() -> Unit)? = if (action == null) null else {
-                        { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } }
+                    val tap: (() -> Unit)? = when {
+                        r.hasControls -> { { say("Tap received: open ${r.label}"); mainHandler.post { openLight(r.id) } } }
+                        action == null -> null
+                        else -> { { say("Tap received: ${r.label} ${if (action) "on" else "off"}"); mainHandler.post { switchDevice(r, action) } } }
                     }
                     // Offline/unknown rows can't be tapped: no frosted strip, so they recede behind the live ones.
                     flexBox(direction = Direction.ROW, gap = 12, crossAlignment = Alignment.CENTER, padding = 14,
@@ -485,6 +490,99 @@ object Glasses {
             delay(2_000) // give Google Home a moment to report the new state
             homeWorking = false
             loadDevices(check = mapOf(r.id to on), note = if (ok) null else "${r.label} didn't respond")
+        }
+    }
+
+    // ----- One light's screen: on/off, brightness presets, colour presets -----
+    /** The light whose screen is open (null = the Devices list). */
+    private var homeLightId: String? = null
+
+    private fun lightDevice(): HomeDevice? = (homeState as? HomeState.Loaded)?.devices?.firstOrNull { it.id == homeLightId }
+
+    private fun openLight(id: String) {
+        homeLightId = id; homeNote = null
+        devicesScreen()
+    }
+
+    /** Back to the Devices list (keeps Devices open). */
+    private fun closeLight() {
+        if (homeLightId == null) return
+        homeLightId = null
+    }
+
+    private fun lightScreen() {
+        val d = lightDevice() ?: run { homeLightId = null; devicesScreen(); return }
+        val note = homeNote
+        val badge = Retro.badge(Retro.Badge.DEVICES)
+        val pct = d.level
+        val status = when {
+            homeState !is HomeState.Loaded -> "Checking…"
+            !d.online -> "Offline"
+            d.isOn == null -> "?"
+            d.isOn != true -> "Off"
+            pct != null && d.dimmable -> "On · $pct%"
+            else -> "On"
+        }
+        val colors = colorsFor(d)
+        show {
+            flexBox(direction = Direction.COLUMN, gap = 6) {
+            image(bitmap = badge, sizePreset = ImageSize.FILL)
+            flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
+                header(IconName.LIGHT_BULB, titleCase(d.name))
+                text(status, style = TextStyle.BODY, color = TextColor.SECONDARY)
+                if (note != null) text(note, style = TextStyle.BODY, color = TextColor.SECONDARY)
+                buttonGroup {
+                    if (d.isOn == true) button("Turn off", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                        onClick = { mainHandler.post { lightCommand("Turning off…") { HomeControl.setOn(d.id, false) } } })
+                    else button("Turn on", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                        onClick = { mainHandler.post { lightCommand("Turning on…") { HomeControl.setOn(d.id, true) } } })
+                    button("Back", style = ButtonStyle.SECONDARY, iconName = IconName.ARROW_LEFT,
+                        onClick = { mainHandler.post { closeLight(); homeNote = null; devicesScreen() } })
+                }
+                if (d.dimmable) {
+                    text("BRIGHTNESS", style = TextStyle.META, color = TextColor.SECONDARY)
+                    BRIGHTNESS_PRESETS.chunked(3).forEach { group ->
+                        buttonGroup {
+                            group.forEach { p ->
+                                button("$p%", style = ButtonStyle.SECONDARY, onClick = {
+                                    say("Tap received: ${d.name} $p%")
+                                    mainHandler.post { lightCommand("Brightness $p%…") { HomeControl.setLevel(d.id, p) } }
+                                })
+                            }
+                        }
+                    }
+                }
+                if (colors.isNotEmpty()) {
+                    text("COLOUR", style = TextStyle.META, color = TextColor.SECONDARY)
+                    colors.chunked(3).forEach { group ->
+                        buttonGroup {
+                            group.forEach { c ->
+                                button(c.label, style = ButtonStyle.SECONDARY, onClick = {
+                                    say("Tap received: ${d.name} ${c.label}")
+                                    mainHandler.post { lightCommand("${c.label}…") { HomeControl.setColor(d.id, c) } }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+
+    /** Sends one command for the open light, then re-reads Google Home and redraws its screen. */
+    private fun lightCommand(working: String, cmd: suspend () -> Boolean) {
+        if (homeWorking) { say("Ignored: still switching"); return }
+        homeWorking = true
+        homeNote = working
+        devicesScreen()
+        homeJob?.cancel()
+        homeJob = scope.launch {
+            HomeWake.hold()
+            val ok = cmd()
+            delay(1_500) // give Google Home a moment to report the new state
+            homeWorking = false
+            loadDevices(note = if (ok) null else "Didn't respond")
         }
     }
 

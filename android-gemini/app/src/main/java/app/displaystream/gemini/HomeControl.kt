@@ -15,6 +15,10 @@ import com.google.home.matter.standard.ColorTemperatureLightDevice
 import com.google.home.matter.standard.DimmableLightDevice
 import com.google.home.matter.standard.DimmablePlugInUnitDevice
 import com.google.home.matter.standard.ExtendedColorLightDevice
+import com.google.home.matter.standard.ColorControl
+import com.google.home.matter.standard.ColorControlTrait
+import com.google.home.matter.standard.LevelControl
+import com.google.home.matter.standard.LevelControlTrait
 import com.google.home.matter.standard.OnOff
 import com.google.home.matter.standard.OnOffLightDevice
 import com.google.home.matter.standard.OnOffPluginUnitDevice
@@ -60,7 +64,7 @@ object HomeControl : HomeSource {
 
     fun init(context: Context) {
         appCtx = context.applicationContext
-        val registry = FactoryRegistry(traits = listOf(OnOff), types = TYPES)
+        val registry = FactoryRegistry(traits = listOf(OnOff, LevelControl, ColorControl), types = TYPES)
         client = Home.getClient(context.applicationContext, HomeConfig(coroutineContext = Dispatchers.IO, factoryRegistry = registry))
     }
 
@@ -121,11 +125,79 @@ object HomeControl : HomeSource {
             val onOff = onOffOf(d)
             val state = d.sourceConnectivity.connectivityState
             val room = try { d.room()?.name } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            d to HomeDevice(id = id, name = d.name, room = room, isOn = onOff?.onOff, online = state != ConnectivityState.OFFLINE)
+            val lc = levelOf(d)
+            val cc = colorOf(d)
+            val caps = try { cc?.colorCapabilities } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            val pct = try { lc?.currentLevel?.toInt()?.let { if (it > 0) levelToPercent(it) else null } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            // Capabilities unknown (cloud devices may not report them): trust the device type.
+            val colors = cc != null && (caps == null || caps.hueSaturation || caps.xy) && d.has(ExtendedColorLightDevice)
+            val whites = cc != null && (caps == null || caps.colorTemperature || caps.xy)
+            d to HomeDevice(id = id, name = d.name, room = room, isOn = onOff?.onOff, online = state != ConnectivityState.OFFLINE,
+                level = pct, dimmable = lc != null, colors = colors, whites = whites)
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             log("Home: couldn't read ${d.name}: ${e.message}")
             d to HomeDevice(id = id, name = d.name, room = null, isOn = null, online = true)
+        }
+    }
+
+    /** Brightness control of a light, or null. Plugs are left as on/off only. */
+    private suspend fun levelOf(d: SdkDevice): LevelControl? = when {
+        d.has(ExtendedColorLightDevice) -> d.type(ExtendedColorLightDevice).first().standardTraits.levelControl
+        d.has(ColorTemperatureLightDevice) -> d.type(ColorTemperatureLightDevice).first().standardTraits.levelControl
+        d.has(DimmableLightDevice) -> d.type(DimmableLightDevice).first().standardTraits.levelControl
+        else -> null
+    }
+
+    private suspend fun colorOf(d: SdkDevice): ColorControl? = when {
+        d.has(ExtendedColorLightDevice) -> d.type(ExtendedColorLightDevice).first().standardTraits.colorControl
+        d.has(ColorTemperatureLightDevice) -> d.type(ColorTemperatureLightDevice).first().standardTraits.colorControl
+        else -> null
+    }
+
+    /** Runs a command with logging and an 8 s timeout. Returns true on success. */
+    private suspend fun command(d: SdkDevice, what: String, block: suspend () -> Unit): Boolean = try {
+        withTimeout(8_000) { block() }
+        log("Home: ${d.name} -> $what")
+        true
+    } catch (e: Exception) {
+        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+        log("Home: ${d.name} -> $what failed (${screen()}): ${e.message}"); false
+    }
+
+    /** Sets brightness 1–100 % (turns the light on too). */
+    suspend fun setLevel(id: String, pct: Int): Boolean {
+        val d = sdkDevices[id] ?: run { log("Home: unknown device $id"); return false }
+        return command(d, "brightness $pct%") {
+            val lc = levelOf(d) ?: error("no brightness control")
+            val opts = LevelControlTrait.OptionsBitmap(executeIfOff = true, coupleColorTempToLevel = false)
+            lc.moveToLevelWithOnOff(percentToLevel(pct).toUByte(), 4.toUShort(), opts, opts)
+        }
+    }
+
+    /**
+     * Sets a colour preset (turns the light on first). Whites use colour temperature when the light supports it,
+     * colours use hue/saturation; either falls back to x/y if the first way fails (cloud lights differ).
+     */
+    suspend fun setColor(id: String, c: LightColor): Boolean {
+        val d = sdkDevices[id] ?: run { log("Home: unknown device $id"); return false }
+        val cc = try { colorOf(d) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            ?: run { log("Home: ${d.name} has no colour control"); return false }
+        try { onOffOf(d)?.on() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        val opts = ColorControlTrait.OptionsBitmap(executeIfOff = true)
+        val caps = try { cc.colorCapabilities } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val first = when {
+            c.isWhite && caps?.colorTemperature != false -> command(d, "${c.label} (temperature)") {
+                cc.moveToColorTemperature(c.mireds!!.toUShort(), 4.toUShort(), opts, opts)
+            }
+            !c.isWhite && caps?.hueSaturation != false -> command(d, "${c.label} (hue)") {
+                cc.moveToHueAndSaturation(c.hue.toUByte(), c.sat.toUByte(), 4.toUShort(), opts, opts)
+            }
+            else -> false
+        }
+        if (first) return true
+        return command(d, "${c.label} (xy)") {
+            cc.moveToColor((c.x * 65536).toInt().coerceIn(0, 65279).toUShort(), (c.y * 65536).toInt().coerceIn(0, 65279).toUShort(), 4.toUShort(), opts, opts)
         }
     }
 
