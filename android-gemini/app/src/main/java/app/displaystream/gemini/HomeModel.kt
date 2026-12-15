@@ -6,7 +6,54 @@ package app.displaystream.gemini
  */
 
 /** A light or plug. [isOn] is null when the state couldn't be read. */
-data class HomeDevice(val id: String, val name: String, val room: String?, val isOn: Boolean?, val online: Boolean)
+data class HomeDevice(
+    val id: String, val name: String, val room: String?, val isOn: Boolean?, val online: Boolean,
+    /** Brightness 1–100 %, or null if unknown / not dimmable. */
+    val level: Int? = null,
+    val dimmable: Boolean = false,
+    /** Can show colours (red, blue…). */
+    val colors: Boolean = false,
+    /** Can do warm/cool white (colour temperature, or colours). */
+    val whites: Boolean = false,
+)
+
+/** The colour presets on a light's screen. [mireds] for whites; [hue]/[sat] (0–254) and [x]/[y] (CIE 0–1) for colours. */
+enum class LightColor(val label: String, val mireds: Int? = null, val hue: Int = 0, val sat: Int = 0, val x: Double, val y: Double) {
+    WARM("Warm", mireds = 370, x = 0.4599, y = 0.4106),
+    COOL("Cool", mireds = 154, x = 0.3127, y = 0.3290),
+    RED("Red", hue = 0, sat = 254, x = 0.675, y = 0.322),
+    ORANGE("Orange", hue = 21, sat = 254, x = 0.58, y = 0.39),
+    YELLOW("Yellow", hue = 42, sat = 254, x = 0.48, y = 0.47),
+    GREEN("Green", hue = 85, sat = 254, x = 0.17, y = 0.70),
+    BLUE("Blue", hue = 169, sat = 254, x = 0.15, y = 0.06),
+    PURPLE("Purple", hue = 198, sat = 254, x = 0.27, y = 0.11);
+
+    val isWhite get() = mireds != null
+}
+
+/** Brightness presets on a light's screen. */
+val BRIGHTNESS_PRESETS = listOf(10, 25, 50, 75, 100)
+
+/** Matter level (1–254) to percent (1–100). */
+fun levelToPercent(level: Int): Int = ((level.coerceIn(1, 254) * 100 + 127) / 254).coerceIn(1, 100)
+
+/** Percent (1–100) to Matter level (1–254). */
+fun percentToLevel(pct: Int): Int = ((pct.coerceIn(1, 100) * 254 + 50) / 100).coerceIn(1, 254)
+
+/** Which presets a light offers. */
+fun colorsFor(d: HomeDevice): List<LightColor> = LightColor.entries.filter { if (it.isWhite) d.whites || d.colors else d.colors }
+
+/**
+ * Experimental "pinch and twist" brightness: the band sends a drag stream whose units and axis aren't documented.
+ * Uses whichever axis moved more; values that look normalised (|total| < 2) count 100 % per unit, others 0.25 % per unit.
+ * Right / up = brighter. Result is clamped to 1–100.
+ */
+fun dragToPercent(startPct: Int, sumDx: Float, sumDy: Float): Int {
+    val delta = if (kotlin.math.abs(sumDx) >= kotlin.math.abs(sumDy)) sumDx else -sumDy
+    val scale = if (kotlin.math.abs(delta) < 2f) 100f else 0.25f
+    return (startPct + Math.round(delta * scale)).coerceIn(1, 100)
+}
+
 
 sealed interface HomeState {
     object Loading : HomeState
@@ -16,7 +63,11 @@ sealed interface HomeState {
 }
 
 /** [room] is the device's Google Home room, or "Other". Rows come grouped by room (rooms A–Z, "Other" last). */
-data class Row(val id: String, val label: String, val status: String, val canTurnOff: Boolean, val canTurnOn: Boolean, val room: String = OTHER_ROOM)
+data class Row(
+    val id: String, val label: String, val status: String, val canTurnOff: Boolean, val canTurnOn: Boolean, val room: String = OTHER_ROOM,
+    /** Opens its own screen (brightness/colours) instead of switching on a tap. */
+    val hasControls: Boolean = false,
+)
 
 const val OTHER_ROOM = "Other"
 
@@ -69,11 +120,12 @@ fun homeView(state: HomeState, showAll: Boolean, page: Int = 0): HomeView {
         val status = when {
             !d.online -> "offline"
             d.isOn == null -> "?"
-            d.isOn -> "On"
+            d.isOn -> if (d.level != null && d.dimmable) "On · ${d.level}%" else "On"
             else -> "Off"
         }
         Row(d.id, label, status, canTurnOff = d.online && d.isOn != false, canTurnOn = d.online && d.isOn != true,
-            room = d.room?.takeIf { it.isNotBlank() } ?: OTHER_ROOM)
+            room = d.room?.takeIf { it.isNotBlank() } ?: OTHER_ROOM,
+            hasControls = d.online && (d.dimmable || d.colors || d.whites))
     }
 
     val pageCount = maxOf(1, (rows.size + PAGE_SIZE - 1) / PAGE_SIZE)

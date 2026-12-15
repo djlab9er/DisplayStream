@@ -107,4 +107,46 @@ class HomeModelTest {
         // Past the end wraps back to the first page.
         assertEquals(0, homeView(HomeState.Loaded(devices), showAll = false, page = 2).page)
     }
+
+    @Test fun levelPercent_roundTrips() {
+        assertEquals(1, levelToPercent(1))
+        assertEquals(100, levelToPercent(254))
+        assertEquals(50, levelToPercent(127))
+        assertEquals(254, percentToLevel(100))
+        assertEquals(25, levelToPercent(percentToLevel(25)))
+        assertEquals(1, percentToLevel(0))
+    }
+
+    @Test fun dimmableOnLight_showsPercentAndHasControls() {
+        val d = HomeDevice("a", "Couch lamp", "Living Room", isOn = true, online = true, level = 75, dimmable = true, colors = true, whites = true)
+        val r = homeView(HomeState.Loaded(listOf(d)), showAll = true).rows.single()
+        assertEquals("On · 75%", r.status)
+        assertTrue(r.hasControls)
+    }
+
+    @Test fun plug_hasNoControls() {
+        val r = homeView(HomeState.Loaded(listOf(dev("bedroom fan", true, "Bedroom"))), showAll = true).rows.single()
+        assertEquals("On", r.status)
+        assertFalse(r.hasControls)
+    }
+
+    @Test fun offlineColorLight_hasNoControls() {
+        val d = HomeDevice("a", "lamp", null, isOn = false, online = false, colors = true)
+        assertFalse(homeView(HomeState.Loaded(listOf(d)), showAll = true).rows.single().hasControls)
+    }
+
+    @Test fun colorsFor_whitesOnlyLight() {
+        val d = HomeDevice("a", "x", null, true, true, whites = true)
+        assertEquals(listOf(LightColor.WARM, LightColor.COOL), colorsFor(d))
+        assertEquals(8, colorsFor(d.copy(colors = true)).size)
+        assertTrue(colorsFor(d.copy(whites = false)).isEmpty())
+    }
+
+    @Test fun dragToPercent_usesBiggerAxisAndClamps() {
+        assertEquals(60, dragToPercent(50, sumDx = 40f, sumDy = 3f))     // pixel-like units: 0.25 % each
+        assertEquals(70, dragToPercent(50, sumDx = 0.2f, sumDy = 0.05f)) // normalised units: 100 % per unit
+        assertEquals(60, dragToPercent(50, sumDx = 1f, sumDy = -40f))    // up (negative y) = brighter
+        assertEquals(100, dragToPercent(90, sumDx = 400f, sumDy = 0f))
+        assertEquals(1, dragToPercent(10, sumDx = -400f, sumDy = 0f))
+    }
 }
