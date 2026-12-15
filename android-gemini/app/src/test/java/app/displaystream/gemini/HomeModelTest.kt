@@ -141,12 +141,4 @@ class HomeModelTest {
         assertEquals(8, colorsFor(d.copy(colors = true)).size)
         assertTrue(colorsFor(d.copy(whites = false)).isEmpty())
     }
-
-    @Test fun dragToPercent_usesBiggerAxisAndClamps() {
-        assertEquals(60, dragToPercent(50, sumDx = 40f, sumDy = 3f))     // pixel-like units: 0.25 % each
-        assertEquals(70, dragToPercent(50, sumDx = 0.2f, sumDy = 0.05f)) // normalised units: 100 % per unit
-        assertEquals(60, dragToPercent(50, sumDx = 1f, sumDy = -40f))    // up (negative y) = brighter
-        assertEquals(100, dragToPercent(90, sumDx = 400f, sumDy = 0f))
-        assertEquals(1, dragToPercent(10, sumDx = -400f, sumDy = 0f))
-    }
 }

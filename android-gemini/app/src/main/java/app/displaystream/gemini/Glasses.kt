@@ -39,11 +39,6 @@ import com.meta.wearable.dat.display.views.TextStyle
 import com.meta.wearable.dat.display.views.Alignment
 import com.meta.wearable.dat.display.views.IconStyle
 import com.meta.wearable.dat.display.views.FlexBoxScope
-import com.meta.wearable.dat.inputs.addInputs
-import com.meta.wearable.dat.inputs.removeInputs
-import com.meta.wearable.dat.inputs.types.InputEvent
-import com.meta.wearable.dat.inputs.types.InputSource
-import com.meta.wearable.dat.inputs.types.InputsConfiguration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -200,7 +195,7 @@ object Glasses {
     /** Drops everything tied to the current session so the next connect() starts from a clean slate. */
     private fun cleanup() {
         sessionJob?.cancel(); sessionJob = null
-        inputsJob?.cancel(); inputsJob = null; homeLightId = null; twistPct = null
+        homeLightId = null
         session = null; display = null; current = null; busy = false; standaloneOk = null; sessionScope = null
         displayUp.value = false
         mark(Link.OFF)
@@ -498,33 +493,28 @@ object Glasses {
         }
     }
 
-    // ----- One light's screen: on/off, brightness presets, colour presets, and the experimental band twist -----
+    // ----- One light's screen: on/off, brightness presets, colour presets -----
     /** The light whose screen is open (null = the Devices list). */
     private var homeLightId: String? = null
-    /** Brightness shown while a twist is in progress. */
-    private var twistPct: Int? = null
-    private var inputsJob: Job? = null
 
     private fun lightDevice(): HomeDevice? = (homeState as? HomeState.Loaded)?.devices?.firstOrNull { it.id == homeLightId }
 
     private fun openLight(id: String) {
-        homeLightId = id; homeNote = null; twistPct = null
+        homeLightId = id; homeNote = null
         devicesScreen()
-        startTwist()
     }
 
     /** Back to the Devices list (keeps Devices open). */
     private fun closeLight() {
         if (homeLightId == null) return
-        homeLightId = null; twistPct = null
-        stopTwist()
+        homeLightId = null
     }
 
     private fun lightScreen() {
-        val d = lightDevice() ?: run { homeLightId = null; stopTwist(); devicesScreen(); return }
+        val d = lightDevice() ?: run { homeLightId = null; devicesScreen(); return }
         val note = homeNote
         val badge = Retro.badge(Retro.Badge.DEVICES)
-        val pct = twistPct ?: d.level
+        val pct = d.level
         val status = when {
             homeState !is HomeState.Loaded -> "Checking…"
             !d.online -> "Offline"
@@ -539,7 +529,7 @@ object Glasses {
             image(bitmap = badge, sizePreset = ImageSize.FILL)
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
                 header(IconName.LIGHT_BULB, titleCase(d.name))
-                text(if (twistPct != null) "Brightness $twistPct% (twist)" else status, style = TextStyle.BODY, color = TextColor.SECONDARY)
+                text(status, style = TextStyle.BODY, color = TextColor.SECONDARY)
                 if (note != null) text(note, style = TextStyle.BODY, color = TextColor.SECONDARY)
                 buttonGroup {
                     if (d.isOn == true) button("Turn off", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
@@ -594,61 +584,6 @@ object Glasses {
             homeWorking = false
             loadDevices(note = if (ok) null else "Didn't respond")
         }
-    }
-
-    /**
-     * Experimental: listen for the Neural Band's continuous drag stream (pinch and twist) while a dimmable light's
-     * screen is open. Units/axis aren't documented, so raw events are logged; brightness follows [dragToPercent]
-     * live on the lens and is sent once when the gesture ends. Only the drag source is requested, so pinch and
-     * swipe keep working on the lens buttons.
-     */
-    private fun startTwist() {
-        val s = session ?: return
-        if (lightDevice()?.dimmable != true || inputsJob != null) return
-        s.addInputs(InputsConfiguration(sources = setOf(InputSource.NEURAL_BAND_DRAG), consumeBack = false)).fold(
-            onSuccess = { inputs ->
-                say("Twist: listening")
-                var start = 50; var sx = 0f; var sy = 0f; var n = 0; var lastDraw = 0L
-                inputsJob = scope.launch {
-                    launch { inputs.errors.collect { e -> if (e != null) say("Twist error: ${e.description}") } }
-                    inputs.events.collect { ev ->
-                        if (ev !is InputEvent.Drag) { say("Twist: other input $ev"); return@collect }
-                        val dx = ev.dx.toFloat(); val dy = ev.dy.toFloat()
-                        when (ev.action.name) {
-                            "DOWN" -> { start = lightDevice()?.level ?: 50; sx = 0f; sy = 0f; n = 0; say("Twist: down x=${ev.x} y=${ev.y}") }
-                            "MOVE" -> {
-                                sx += dx; sy += dy; n++
-                                if (n <= 8) say("Twist: move dx=$dx dy=$dy")
-                                val now = System.currentTimeMillis()
-                                if (now - lastDraw > 300 && homeLightId != null) {
-                                    lastDraw = now
-                                    twistPct = dragToPercent(start, sx, sy)
-                                    devicesScreen()
-                                }
-                            }
-                            "UP" -> {
-                                val p = dragToPercent(start, sx, sy)
-                                say("Twist: up after $n moves, sum dx=$sx dy=$sy -> $p%")
-                                twistPct = null
-                                val id = homeLightId
-                                if (id != null && p != start) lightCommand("Brightness $p%…") { HomeControl.setLevel(id, p) }
-                                else devicesScreen()
-                            }
-                            else -> say("Twist: ${ev.action}")
-                        }
-                    }
-                }
-            },
-            onFailure = { e, _ -> say("Twist unavailable: ${e.description}") },
-        )
-    }
-
-    private fun stopTwist() {
-        val job = inputsJob ?: return
-        inputsJob = null
-        job.cancel()
-        try { session?.removeInputs() } catch (e: Exception) {}
-        say("Twist: stopped")
     }
 
     private fun allOff() {

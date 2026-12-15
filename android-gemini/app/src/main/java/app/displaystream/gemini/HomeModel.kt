@@ -43,17 +43,6 @@ fun percentToLevel(pct: Int): Int = ((pct.coerceIn(1, 100) * 254 + 50) / 100).co
 /** Which presets a light offers. */
 fun colorsFor(d: HomeDevice): List<LightColor> = LightColor.entries.filter { if (it.isWhite) d.whites || d.colors else d.colors }
 
-/**
- * Experimental "pinch and twist" brightness: the band sends a drag stream whose units and axis aren't documented.
- * Uses whichever axis moved more; values that look normalised (|total| < 2) count 100 % per unit, others 0.25 % per unit.
- * Right / up = brighter. Result is clamped to 1–100.
- */
-fun dragToPercent(startPct: Int, sumDx: Float, sumDy: Float): Int {
-    val delta = if (kotlin.math.abs(sumDx) >= kotlin.math.abs(sumDy)) sumDx else -sumDy
-    val scale = if (kotlin.math.abs(delta) < 2f) 100f else 0.25f
-    return (startPct + Math.round(delta * scale)).coerceIn(1, 100)
-}
-
 
 sealed interface HomeState {
     object Loading : HomeState
