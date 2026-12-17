@@ -199,6 +199,18 @@ class MainActivity : AppCompatActivity() {
             addView(homeList, lp(6))
             addView(homeConnect, lp(12))
             addView(homeRefresh, lp(10))
+            // Saved scenes (same as the lens).
+            SCENES.forEach { sc ->
+                addView(button(sc.name, null) {
+                    ui.launch {
+                        toast("${sc.name}…")
+                        val failed = HomeControl.runScene(sc)
+                        toast(if (failed.isEmpty()) "${sc.name} ✓" else "${sc.name}: ${failed.joinToString()} didn't respond")
+                        kotlinx.coroutines.delay(1_500)
+                        refreshHome()
+                    }
+                }, lp(10))
+            }
             addView(homeWakeButton, lp(10))
         }
 

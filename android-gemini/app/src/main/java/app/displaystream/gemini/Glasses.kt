@@ -416,7 +416,7 @@ object Glasses {
                 stuck.size == 1 -> "${stuck[0].name} didn't respond"
                 stuck.size > 1 -> "${stuck.size} didn't respond"
                 homeState is HomeState.Failed && HomeWake.locked() -> "Phone is locked. Unlock it, or check Extend Unlock."
-                else -> note?.takeIf { it.contains("didn't respond") }
+                else -> note?.takeIf { it.contains("didn't respond") || it.endsWith("✓") }
             }
             devicesScreen()
         }
@@ -472,6 +472,18 @@ object Glasses {
                         text(titleCase(r.label), style = TextStyle.BODY,
                             color = if (action == null) TextColor.SECONDARY else TextColor.PRIMARY, flexGrow = 1f, flexShrink = 1f)
                         text(titleCase(r.status), style = TextStyle.BODY, color = TextColor.SECONDARY)
+                    }
+                }
+                // Saved scenes, below the devices so a stray first pinch can't run one (focus starts on the first device).
+                if (homeState is HomeState.Loaded) {
+                    text("SCENES", style = TextStyle.META, color = TextColor.SECONDARY)
+                    flexBox(direction = Direction.ROW, gap = 8) {
+                        SCENES.forEach { sc ->
+                            flexBox(paddingStart = 16, paddingEnd = 16, paddingTop = 6, paddingBottom = 6, background = FlexBoxBackground.CARD,
+                                onClick = { say("Tap received: scene ${sc.name}"); mainHandler.post { runScene(sc) } }) {
+                                text(sc.name, style = TextStyle.BODY)
+                            }
+                        }
                     }
                 }
                 buttonGroup {
@@ -608,6 +620,26 @@ object Glasses {
             delay(1_500) // give Google Home a moment to report the new state
             homeWorking = false
             loadDevices(note = if (ok) null else "Didn't respond")
+        }
+    }
+
+    private fun runScene(sc: Scene) {
+        if (homeWorking) { say("Ignored: still switching"); return }
+        homeWorking = true
+        homeNote = "${sc.name}…"
+        devicesScreen()
+        homeJob?.cancel()
+        homeJob = scope.launch {
+            HomeWake.hold()
+            val failed = try { HomeControl.runScene(sc) } catch (e: Exception) { say("Home: scene failed: ${e.message}"); listOf("all") }
+            delay(2_000)
+            homeWorking = false
+            val note = when {
+                failed.isEmpty() -> "${sc.name} ✓"
+                failed.size == 1 -> "${sc.name}: ${failed[0]} didn't respond"
+                else -> "${sc.name}: ${failed.size} didn't respond"
+            }
+            loadDevices(note = note)
         }
     }
 
