@@ -15,7 +15,25 @@ data class HomeDevice(
     val colors: Boolean = false,
     /** Can do warm/cool white (colour temperature, or colours). */
     val whites: Boolean = false,
+    /** A smart plug (on/off socket) rather than a light. */
+    val plug: Boolean = false,
 )
+
+/** The room name a device is grouped under ([OTHER_ROOM] if none). */
+fun roomOf(d: HomeDevice): String = d.room?.takeIf { it.isNotBlank() } ?: OTHER_ROOM
+
+/**
+ * Room On/Off switches lights, and plugs too (the user's plugs mostly power lamps), except plugs with "fan" in the name.
+ */
+fun inRoomSwitch(d: HomeDevice): Boolean = !d.plug || !d.name.contains("fan", ignoreCase = true)
+
+/** Devices that room On ([on] = true) or Off would switch: online, in [room], counted by [inRoomSwitch], not already in that state. */
+fun roomTargets(devices: List<HomeDevice>, room: String, on: Boolean): List<HomeDevice> =
+    devices.filter { roomOf(it) == room && it.online && inRoomSwitch(it) && it.isOn != on }
+
+/** Whether a room gets On/Off buttons at all. */
+fun roomHasSwitch(devices: List<HomeDevice>, room: String): Boolean =
+    devices.any { roomOf(it) == room && it.online && inRoomSwitch(it) }
 
 /** The colour presets on a light's screen. [mireds] for whites; [hue]/[sat] (0–254) and [x]/[y] (CIE 0–1) for colours. */
 enum class LightColor(val label: String, val mireds: Int? = null, val hue: Int = 0, val sat: Int = 0, val x: Double, val y: Double) {

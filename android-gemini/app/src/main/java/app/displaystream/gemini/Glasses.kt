@@ -442,8 +442,23 @@ object Glasses {
                 v.rows.forEach { r ->
                     // Room heading above each group, like the Google Home app (repeats at the top of a new page).
                     if (r.room != lastRoom) {
-                        text(r.room.uppercase(), style = TextStyle.META, color = TextColor.SECONDARY)
-                        lastRoom = r.room
+                        val room = r.room
+                        val devs = (homeState as? HomeState.Loaded)?.devices.orEmpty()
+                        // Room heading, with On/Off for the room's lights (Google's light groups aren't available to apps).
+                        flexBox(direction = Direction.ROW, gap = 8, crossAlignment = Alignment.CENTER) {
+                            flexBox(flexGrow = 1f) { text(room.uppercase(), style = TextStyle.META, color = TextColor.SECONDARY) }
+                            if (roomHasSwitch(devs, room)) {
+                                flexBox(paddingStart = 12, paddingEnd = 12, paddingTop = 4, paddingBottom = 4, background = FlexBoxBackground.CARD,
+                                    onClick = { say("Tap received: $room on"); mainHandler.post { switchRoom(room, true) } }) {
+                                    text("On", style = TextStyle.BODY)
+                                }
+                                flexBox(paddingStart = 12, paddingEnd = 12, paddingTop = 4, paddingBottom = 4, background = FlexBoxBackground.CARD,
+                                    onClick = { say("Tap received: $room off"); mainHandler.post { switchRoom(room, false) } }) {
+                                    text("Off", style = TextStyle.BODY)
+                                }
+                            }
+                        }
+                        lastRoom = room
                     }
                     val action = when { r.canTurnOff -> false; r.canTurnOn -> true; else -> null }
                     val tap: (() -> Unit)? = when {
@@ -593,6 +608,21 @@ object Glasses {
             delay(1_500) // give Google Home a moment to report the new state
             homeWorking = false
             loadDevices(note = if (ok) null else "Didn't respond")
+        }
+    }
+
+    private fun switchRoom(room: String, on: Boolean) {
+        if (homeWorking) { say("Ignored: still switching"); return }
+        homeWorking = true
+        homeNote = "Turning $room ${if (on) "on" else "off"}…"
+        devicesScreen()
+        homeJob?.cancel()
+        homeJob = scope.launch {
+            HomeWake.hold()
+            val failed = try { HomeControl.setRoom(room, on) } catch (e: Exception) { say("Home: room failed: ${e.message}"); -1 }
+            delay(2_000)
+            homeWorking = false
+            loadDevices(note = if (failed != 0) "Some didn't respond" else null)
         }
     }
 

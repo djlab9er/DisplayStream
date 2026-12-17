@@ -428,8 +428,26 @@ class MainActivity : AppCompatActivity() {
         var lastRoom: String? = null
         for (p in 0 until first.pageCount) for (r in homeView(state, showAll = true, page = p).rows) {
             if (r.room != lastRoom) {
-                homeList.addView(label(r.room, 13f, CYAN, bold = true), lp(if (lastRoom == null) 4 else 14))
-                lastRoom = r.room
+                val room = r.room
+                val devs = (state as? HomeState.Loaded)?.devices.orEmpty()
+                val head = LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(label(room, 13f, CYAN, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    if (roomHasSwitch(devs, room)) for (on in listOf(true, false)) addView(label(if (on) "All on" else "All off", 13f, CYAN, bold = true).apply {
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        setOnClickListener {
+                            text = "…"
+                            ui.launch {
+                                val failed = HomeControl.setRoom(room, on)
+                                if (failed != 0) toast("$room: $failed didn't respond")
+                                kotlinx.coroutines.delay(1_500)
+                                refreshHome()
+                            }
+                        }
+                    })
+                }
+                homeList.addView(head, lp(if (lastRoom == null) 4 else 14))
+                lastRoom = room
             }
             val action = when { r.canTurnOff -> "Turn off"; r.canTurnOn -> "Turn on"; else -> null }
             val row = LinearLayout(this@MainActivity).apply {

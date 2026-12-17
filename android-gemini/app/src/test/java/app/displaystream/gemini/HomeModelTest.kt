@@ -141,4 +141,29 @@ class HomeModelTest {
         assertEquals(8, colorsFor(d.copy(colors = true)).size)
         assertTrue(colorsFor(d.copy(whites = false)).isEmpty())
     }
+
+    @Test fun roomTargets_lightsAndPlugsButNotFans() {
+        val devs = listOf(
+            HomeDevice("1", "Nightstand lamp", "Bedroom", isOn = false, online = true, colors = true),
+            HomeDevice("2", "Bed Plug", "Bedroom", isOn = false, online = true, plug = true),
+            HomeDevice("3", "bedroom fan", "Bedroom", isOn = false, online = true, plug = true),
+            HomeDevice("4", "table lamp", "Bedroom", isOn = true, online = true),
+            HomeDevice("5", "lamp", "Basement", isOn = false, online = true),
+            HomeDevice("6", "old lamp", "Bedroom", isOn = false, online = false),
+        )
+        assertEquals(listOf("Nightstand lamp", "Bed Plug"), roomTargets(devs, "Bedroom", on = true).map { it.name })
+        assertEquals(listOf("table lamp"), roomTargets(devs, "Bedroom", on = false).map { it.name })
+        assertTrue(roomHasSwitch(devs, "Basement"))
+    }
+
+    @Test fun roomHasSwitch_falseForFanOnlyOrEmptyRoom() {
+        val devs = listOf(HomeDevice("3", "bedroom fan", "Bedroom", isOn = true, online = true, plug = true))
+        assertFalse(roomHasSwitch(devs, "Bedroom"))
+        assertFalse(roomHasSwitch(devs, "Kitchen"))
+    }
+
+    @Test fun noRoom_isOther() {
+        assertEquals(OTHER_ROOM, roomOf(HomeDevice("1", "x", null, true, true)))
+        assertEquals(OTHER_ROOM, roomOf(HomeDevice("1", "x", " ", true, true)))
+    }
 }
