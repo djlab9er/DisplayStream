@@ -31,6 +31,47 @@ fun inRoomSwitch(d: HomeDevice): Boolean = !d.plug || !d.name.contains("fan", ig
 fun roomTargets(devices: List<HomeDevice>, room: String, on: Boolean): List<HomeDevice> =
     devices.filter { roomOf(it) == room && it.online && inRoomSwitch(it) && it.isOn != on }
 
+/** What a scene does to one light: turn it on with an optional colour and brightness. */
+data class LightSetting(val color: LightColor? = null, val pct: Int? = null)
+
+/**
+ * A scene saved in the app (Google Home doesn't expose its own scenes or light groups to apps).
+ * Devices named in [set] are set; devices matching [keep] are left as they are; every other light and plug turns off.
+ * Names match case-insensitively, ignoring spaces at the ends.
+ */
+data class Scene(val name: String, val set: Map<String, LightSetting>, val keep: (HomeDevice) -> Boolean = { false })
+
+/** The scenes on the lens and phone. Added on request (no editor yet). */
+val SCENES = listOf(
+    // Bedtime (Dec 17): everything off except the fan (left as is) and the nightstand lamp, red at 10 %.
+    Scene("Bedtime", set = mapOf("Nightstand lamp" to LightSetting(LightColor.RED, 10)),
+        keep = { it.name.contains("fan", ignoreCase = true) }),
+)
+
+sealed interface SceneStep {
+    val device: HomeDevice
+    data class Off(override val device: HomeDevice) : SceneStep
+    data class Set(override val device: HomeDevice, val setting: LightSetting) : SceneStep
+}
+
+/** What running [scene] would do now: offline devices are skipped, devices already off aren't switched again. */
+fun scenePlan(scene: Scene, devices: List<HomeDevice>): List<SceneStep> {
+    val wanted = scene.set.mapKeys { it.key.trim().lowercase() }
+    return devices.filter { it.online }.mapNotNull { d ->
+        val s = wanted[d.name.trim().lowercase()]
+        when {
+            s != null -> SceneStep.Set(d, s)
+            scene.keep(d) -> null
+            d.isOn == false -> null
+            else -> SceneStep.Off(d)
+        }
+    }
+}
+
+/** Scene names in [SCENES] whose lights are missing, for the log (e.g. a renamed lamp). */
+fun missingSceneLights(scene: Scene, devices: List<HomeDevice>): List<String> =
+    scene.set.keys.filter { n -> devices.none { it.name.trim().equals(n.trim(), ignoreCase = true) } }
+
 /** Whether a room gets On/Off buttons at all. */
 fun roomHasSwitch(devices: List<HomeDevice>, room: String): Boolean =
     devices.any { roomOf(it) == room && it.online && inRoomSwitch(it) }

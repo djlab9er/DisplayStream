@@ -166,4 +166,27 @@ class HomeModelTest {
         assertEquals(OTHER_ROOM, roomOf(HomeDevice("1", "x", null, true, true)))
         assertEquals(OTHER_ROOM, roomOf(HomeDevice("1", "x", " ", true, true)))
     }
+
+    @Test fun bedtimePlan_offExceptFanAndNightstandRed10() {
+        val devs = listOf(
+            HomeDevice("1", "Nightstand lamp", "Bedroom", isOn = false, online = true, colors = true, dimmable = true),
+            HomeDevice("2", "bedroom fan", "Bedroom", isOn = true, online = true, plug = true),
+            HomeDevice("3", "bed board light ", "Bedroom", isOn = true, online = true, plug = true),
+            HomeDevice("4", "Couch lamp", "Living Room", isOn = true, online = true),
+            HomeDevice("5", "Den Lamp", "Basement", isOn = false, online = true),
+            HomeDevice("6", "lamp", "Basement", isOn = true, online = false),
+        )
+        val plan = scenePlan(SCENES.first { it.name == "Bedtime" }, devs)
+        assertEquals(SceneStep.Set(devs[0], LightSetting(LightColor.RED, 10)), plan[0])
+        assertEquals(listOf("bed board light ", "Couch lamp"), plan.filterIsInstance<SceneStep.Off>().map { it.device.name })
+        assertEquals(3, plan.size) // fan kept, Den Lamp already off, offline lamp skipped
+    }
+
+    @Test fun scene_namesMatchIgnoringCaseAndSpaces() {
+        val s = Scene("t", set = mapOf(" bed board light" to LightSetting(pct = 50)))
+        val d = HomeDevice("1", "Bed Board Light ", null, isOn = false, online = true)
+        assertTrue(scenePlan(s, listOf(d)).single() is SceneStep.Set)
+        assertTrue(missingSceneLights(s, listOf(d)).isEmpty())
+        assertEquals(listOf(" bed board light"), missingSceneLights(s, emptyList()))
+    }
 }

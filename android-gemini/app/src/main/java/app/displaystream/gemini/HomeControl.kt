@@ -222,6 +222,33 @@ object HomeControl : HomeSource {
         return results.count { !it }
     }
 
+    /** Runs a saved scene. Returns the names that didn't respond (empty = all good). */
+    suspend fun runScene(scene: Scene): List<String> {
+        val devs = devices()
+        missingSceneLights(scene, devs).forEach { log("Home: scene ${scene.name}: no device named \"$it\"") }
+        val plan = scenePlan(scene, devs)
+        log("Home: scene ${scene.name}: ${plan.joinToString { s -> s.device.name.trim() + if (s is SceneStep.Off) " off" else " set" }}")
+        val failed = coroutineScope {
+            plan.map { step ->
+                async {
+                    val d = step.device
+                    val ok = when (step) {
+                        is SceneStep.Off -> setOn(d.id, false)
+                        is SceneStep.Set -> {
+                            var ok = setOn(d.id, true)
+                            step.setting.color?.let { if (d.colors || d.whites) ok = setColor(d.id, it) && ok }
+                            step.setting.pct?.let { if (d.dimmable) ok = setLevel(d.id, it) && ok }
+                            ok
+                        }
+                    }
+                    if (ok) null else d.name.trim()
+                }
+            }.awaitAll()
+        }.filterNotNull()
+        log("Home: scene ${scene.name} done, ${failed.size} didn't respond")
+        return failed
+    }
+
     /** Turns off every light and plug that isn't known-off. Returns how many failed. */
     suspend fun allOff(): Int {
         val targets = devices().filter { it.online && it.isOn != false }
