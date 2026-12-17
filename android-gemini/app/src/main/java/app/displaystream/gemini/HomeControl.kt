@@ -15,7 +15,25 @@ import com.google.home.matter.standard.ColorTemperatureLightDevice
 import com.google.home.matter.standard.DimmableLightDevice
 import com.google.home.matter.standard.DimmablePlugInUnitDevice
 import com.google.home.matter.standard.ExtendedColorLightDevice
+import com.google.home.google.ExtendedMediaPlayback
+import com.google.home.google.GoogleCameraDevice
+import com.google.home.google.GoogleDeviceGroupDevice
+import com.google.home.google.GoogleDisplayDevice
+import com.google.home.google.GoogleHubDevice
+import com.google.home.google.GoogleRoutineDevice
+import com.google.home.google.GoogleSceneDevice
+import com.google.home.google.GoogleSetTopBoxDevice
+import com.google.home.google.GoogleSpeakerGroupDevice
+import com.google.home.google.GoogleSpeakerPairDevice
+import com.google.home.google.GoogleStreamingBoxDevice
+import com.google.home.google.GoogleStreamingStickDevice
+import com.google.home.google.GoogleTVDevice
+import com.google.home.google.MediaActivityState
+import com.google.home.google.Scene
+import com.google.home.google.Volume
 import com.google.home.matter.standard.ColorControl
+import com.google.home.matter.standard.MediaPlayback
+import com.google.home.matter.standard.SpeakerDevice
 import com.google.home.matter.standard.ColorControlTrait
 import com.google.home.matter.standard.LevelControl
 import com.google.home.matter.standard.LevelControlTrait
@@ -52,6 +70,13 @@ object HomeControl : HomeSource {
         DimmablePlugInUnitDevice, OnOffPluginUnitDevice,
     )
 
+    /** Extra types registered only so discovery can name them (groups, scenes, TV, speakers…). Not used by Devices yet. */
+    private val DISCOVERY_TYPES: List<DeviceTypeFactory<out DeviceType>> = listOf(
+        GoogleDeviceGroupDevice, GoogleSceneDevice, GoogleRoutineDevice, GoogleTVDevice, GoogleSpeakerGroupDevice,
+        GoogleSpeakerPairDevice, SpeakerDevice, GoogleDisplayDevice, GoogleStreamingStickDevice, GoogleStreamingBoxDevice,
+        GoogleSetTopBoxDevice, GoogleHubDevice, GoogleCameraDevice,
+    )
+
     private lateinit var client: HomeClient
     private var appCtx: Context? = null
 
@@ -64,7 +89,10 @@ object HomeControl : HomeSource {
 
     fun init(context: Context) {
         appCtx = context.applicationContext
-        val registry = FactoryRegistry(traits = listOf(OnOff, LevelControl, ColorControl), types = TYPES)
+        val registry = FactoryRegistry(
+            traits = listOf(OnOff, LevelControl, ColorControl, Scene, Volume, MediaPlayback, ExtendedMediaPlayback, MediaActivityState),
+            types = TYPES + DISCOVERY_TYPES,
+        )
         client = Home.getClient(context.applicationContext, HomeConfig(coroutineContext = Dispatchers.IO, factoryRegistry = registry))
     }
 
@@ -211,6 +239,39 @@ object HomeControl : HomeSource {
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
             log("Home: ${d.name} -> ${if (on) "on" else "off"} failed (${screen()}): ${e.message}"); false
         }
+    }
+
+    /**
+     * Discovery (spike): logs every device Google Home gives the app, with its room, types and the media/scene
+     * traits it has, then the household automations. Used to decide what groups, scenes and TV/speaker control can do.
+     */
+    suspend fun discover() {
+        try {
+            withTimeout(20_000) {
+                val structure = client.structures().first { it.isNotEmpty() }.first()
+                val all = structure.devices().first { it.isNotEmpty() }
+                log("DISCOVER: home \"${structure.name}\", ${all.size} devices")
+                for (d in all) {
+                    val types = try { d.types().first().joinToString { t -> t.javaClass.simpleName.removeSuffix("Impl") + if (t.metadata.isPrimaryType) "*" else "" } } catch (e: CancellationException) { throw e } catch (e: Exception) { "types? ${e.message}" }
+                    val room = try { d.room()?.name } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    val traits = listOf("OnOff" to d.has(OnOff), "Level" to d.has(LevelControl), "Color" to d.has(ColorControl),
+                        "Scene" to d.has(Scene), "Volume" to d.has(Volume), "Playback" to d.has(MediaPlayback),
+                        "ExtPlayback" to d.has(ExtendedMediaPlayback), "MediaState" to d.has(MediaActivityState))
+                        .filter { it.second }.joinToString(",") { it.first }
+                    log("DISCOVER: ${d.name} | ${room ?: "-"} | ${d.sourceConnectivity.connectivityState} | $types | $traits")
+                }
+            }
+        } catch (e: CancellationException) { if (e is TimeoutCancellationException) log("DISCOVER: devices timed out") else throw e
+        } catch (e: Exception) { log("DISCOVER: devices failed: ${e.message}") }
+        try {
+            withTimeout(15_000) {
+                val structure = client.structures().first { it.isNotEmpty() }.first()
+                val autos = structure.automations().first()
+                log("DISCOVER: ${autos.size} automations")
+                for (a in autos) log("DISCOVER: automation \"${a.name}\" manual=${a.manuallyExecutable} valid=${a.isValid} sdk=${a.compatibleWithSdk}")
+            }
+        } catch (e: CancellationException) { if (e is TimeoutCancellationException) log("DISCOVER: automations timed out") else throw e
+        } catch (e: Exception) { log("DISCOVER: automations failed: ${e.message}") }
     }
 
     /** Turns off every light and plug that isn't known-off. Returns how many failed. */

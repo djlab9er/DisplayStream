@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val homeRefresh = button("Refresh", null) { refreshHome() }
+        // Spike: list everything Google Home exposes (groups, scenes, TV, speakers) in the Activity log.
+        val homeDiscover = button("Discover (log all devices)", null) { ui.launch { toast("Discovering… see the log"); HomeControl.discover(); toast("Discovery done") } }
         // Lets Devices on the glasses wake the phone screen (Google Home only answers while the app is in use).
         homeWakeButton = button("Allow waking the screen for Devices", AMBER) {
             try { startActivity(HomeWake.settingsIntent(this)) } catch (e: Exception) { toast("Open Settings → Apps → Special app access → Full-screen notifications") }
@@ -199,6 +201,7 @@ class MainActivity : AppCompatActivity() {
             addView(homeList, lp(6))
             addView(homeConnect, lp(12))
             addView(homeRefresh, lp(10))
+            addView(homeDiscover, lp(10))
             addView(homeWakeButton, lp(10))
         }
 
