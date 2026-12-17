@@ -133,7 +133,8 @@ object HomeControl : HomeSource {
             val colors = cc != null && (caps == null || caps.hueSaturation || caps.xy) && d.has(ExtendedColorLightDevice)
             val whites = cc != null && (caps == null || caps.colorTemperature || caps.xy)
             d to HomeDevice(id = id, name = d.name, room = room, isOn = onOff?.onOff, online = state != ConnectivityState.OFFLINE,
-                level = pct, dimmable = lc != null, colors = colors, whites = whites)
+                level = pct, dimmable = lc != null, colors = colors, whites = whites,
+                plug = (d.has(OnOffPluginUnitDevice) || d.has(DimmablePlugInUnitDevice)) && !d.has(OnOffLightDevice) && !d.has(DimmableLightDevice))
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             log("Home: couldn't read ${d.name}: ${e.message}")
@@ -211,6 +212,14 @@ object HomeControl : HomeSource {
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
             log("Home: ${d.name} -> ${if (on) "on" else "off"} failed (${screen()}): ${e.message}"); false
         }
+    }
+
+    /** Room On/Off: switches the room's lights (and lamp plugs, see [roomTargets]) together. Returns how many failed. */
+    suspend fun setRoom(room: String, on: Boolean): Int {
+        val targets = roomTargets(devices(), room, on)
+        log("Home: room $room ${if (on) "on" else "off"}: ${targets.joinToString { it.name }.ifEmpty { "nothing to switch" }}")
+        val results = coroutineScope { targets.map { async { setOn(it.id, on) } }.awaitAll() }
+        return results.count { !it }
     }
 
     /** Turns off every light and plug that isn't known-off. Returns how many failed. */
