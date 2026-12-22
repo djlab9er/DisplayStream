@@ -24,15 +24,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+/** Loudness (RMS) of 16-bit little-endian mono audio. */
+fun rmsOf(pcm: ByteArray): Int {
+    val n = pcm.size / 2
+    if (n == 0) return 0
+    var sum = 0.0
+    for (i in 0 until n) {
+        val v = ((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xFF)).toDouble()
+        sum += v * v
+    }
+    return Math.sqrt(sum / n).toInt()
+}
+
 /**
- * One live voice conversation with Gemini over the Live Interactions API (a two-way socket).
- * [send] takes 100 ms pieces of 16 kHz mic audio; Gemini's 24 kHz voice is played as media audio, so it comes out of
- * the glasses like the spoken answers do. The socket must keep getting audio (silence counts) or Google ends it.
+ * One live voice conversation with Gemini over the Live Interactions API (a two-way socket). The wearer's words go in
+ * as text (the glasses transcribe them), Gemini's 24 kHz voice comes back and is played as media audio, so it comes out
+ * of the glasses like the spoken answers do.
+ *
+ * Why not send the mic's sound: the glasses mute their speakers while a camera stream carries the mic
+ * (meta-wearables-dat-android issue 244), so Gemini couldn't be heard. The full-duplex model (gemini-live-duplex-1)
+ * only takes sound, hence Gemini Live 1. The sound version is in commit "Live: two-way voice conversation...".
  */
 class LiveTalk(
     context: Context,
     private val key: String,
-    private val model: String,
     /** Leave out the optional settings (voice, search, thinking) in case the server rejects one of them. */
     private val bare: Boolean,
     private val log: (String) -> Unit,
@@ -127,23 +142,34 @@ class LiveTalk(
 
     private fun createMessage() = JSONObject().apply {
         put("event_type", "interaction.create")
-        put("model", model)
+        put("model", MODEL)
         put("store", false) // required for live conversations
         put("system_instruction", INSTRUCTIONS)
         if (!bare) {
             put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
             put("generation_config", JSONObject()
                 .put("thinking_level", "low")
-                .put("speech_config", JSONArray().put(JSONObject().put("voice", "Fola").put("language", "en-US")))
-                .put("audio_config", JSONObject().put("input_stream", "audio/pcm;rate=16000")))
+                .put("speech_config", JSONArray().put(JSONObject().put("voice", "Fola").put("language", "en-US"))))
         }
     }
 
-    fun send(pcm: ByteArray) {
-        val s = ws ?: return
-        if (closing || s.queueSize() > 256_000) return // hopelessly behind on a bad network: drop rather than lag
-        s.send(JSONObject().put("event_type", "input.audio.append")
-            .put("data", Base64.encodeToString(pcm, Base64.NO_WRAP)).toString())
+    /** Sends what the wearer said. "immediate" = answer now, even if it was still talking. */
+    fun say(text: String) {
+        if (closing) return
+        ws?.send(JSONObject().put("event_type", "input")
+            .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
+            .put("mode", "immediate").toString())
+    }
+
+    /** Ignore sound until this moment, or until a new answer starts: the rest of an interrupted one is still arriving. */
+    @Volatile private var skipUntil = 0L
+
+    /** Stop talking right now. */
+    fun hush() {
+        skipUntil = System.currentTimeMillis() + 1500
+        while (voice.tryReceive().isSuccess) { /* drop what was queued */ }
+        talkingUntil = 0L
+        try { track.pause(); track.flush(); track.play() } catch (x: IllegalStateException) {}
     }
 
     // Transcripts: who is speaking, and their words so far, by transcript id.
@@ -158,13 +184,10 @@ class LiveTalk(
             "output.audio.append" -> {
                 ready.complete(null)
                 val d = e.optString("data")
-                if (d.isNotEmpty() && !closing) voice.trySend(Base64.decode(d, Base64.DEFAULT))
+                if (d.isNotEmpty() && !closing && System.currentTimeMillis() >= skipUntil) voice.trySend(Base64.decode(d, Base64.DEFAULT))
             }
-            "output.interrupted" -> { // Gemini Live 1 only: throw away what it was about to say
-                while (voice.tryReceive().isSuccess) { /* drop */ }
-                talkingUntil = 0L
-                try { track.pause(); track.flush(); track.play() } catch (x: IllegalStateException) {}
-            }
+            "output.audio.start" -> skipUntil = 0L
+            "output.interrupted" -> hush()
             "output.transcript.start" -> { fromUser[id] = e.optString("source") == "user"; words[id] = StringBuilder() }
             "output.transcript.delta" -> {
                 val t = e.optString("text")
@@ -200,14 +223,13 @@ class LiveTalk(
     }
 
     companion object {
-        const val DUPLEX = "gemini-live-duplex-1"
-        const val LIVE1 = "gemini-live-1"
+        const val MODEL = "gemini-live-1"
         private const val RATE_OUT = 24000
         private const val URL = "wss://generativelanguage.googleapis.com/v1beta/interactions/live"
         private const val INSTRUCTIONS =
-            "You are a friendly voice assistant in the wearer's smart glasses. You hear them through the glasses' microphone " +
-                "and they hear you in the glasses' speakers. Keep replies short and natural, usually one or two sentences, " +
-                "but when they ask for something long, like a story, tell it in full. Don't mention the glasses unless they do. If they talk over you, stop and listen. Ignore background voices that aren't talking to you. " +
+            "You are a friendly voice assistant in the wearer's smart glasses. You get their words as " +
+                "text from the glasses' speech recognition, so expect small mistakes, and they hear you in the glasses' speakers. Keep replies short and natural, usually one or two sentences, " +
+                "but when they ask for something long, like a story, tell it in full. Don't mention the glasses unless they do. If a message looks like stray background talk, reply very briefly. " +
                 "You can't see anything and can't control any devices; say so if asked."
         private val http = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)

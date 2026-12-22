@@ -23,6 +23,9 @@ import com.meta.wearable.dat.core.types.LinkState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.removeSpeech
+import com.meta.wearable.dat.speech.types.SpeechState
 import com.meta.wearable.dat.display.Display
 import com.meta.wearable.dat.display.addDisplay
 import com.meta.wearable.dat.display.removeDisplay
@@ -899,71 +902,78 @@ object Glasses {
     /** Runs one conversation until End, a long silence, the time limit or a problem. Returns a note for the home screen. */
     private suspend fun live(s: DeviceSession, stop: CompletableDeferred<String>): String? = kotlinx.coroutines.coroutineScope {
         liveScreen("CONNECTING…", "", "")
-        ensure(Permission.CAMERA)
         ensure(Permission.MICROPHONE)
-        // The glasses only offer their mic together with a camera stream (white light on). The video itself isn't used.
-        val camera = s.addCamera(StreamConfiguration(audioCodec = AudioCodec.PCM(AudioSampleRate.RATE_16000, 1),
-            videoQuality = VideoQuality.LOW, frameRate = 7, compressVideo = true)).fold(
-            onSuccess = { it }, onFailure = { e, _ -> error("addCamera: ${e.description}") })
+        // The glasses' own speech recognition: no camera (no white light), and their speakers keep working.
+        val speech = s.addSpeech().fold(onSuccess = { it }, onFailure = { e, _ -> error("speech: ${e.description}") })
         var talk: LiveTalk? = null
         val jobs = mutableListOf<Job>()
-        val began = System.currentTimeMillis()
         try {
-            val sending = java.util.concurrent.atomic.AtomicReference<LiveTalk?>(null)
-            val guard = EchoGuard(SPEECH_LEVEL)
-            val silence = ByteArray(3200)
-            val micAt = MutableStateFlow(0L)
-            val userAt = MutableStateFlow(0L)
-            var over = 0
-            var loudest = 0
-            jobs += launch(Dispatchers.Default) {
-                val chunker = Chunker()
-                camera.stream.audioStream.collect { frame ->
-                    val sb = frame.buffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
-                    if (!sb.hasRemaining()) return@collect
-                    val bytes = ByteArray(sb.remaining() * 2)
-                    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(sb)
-                    if (micAt.value == 0L) say("Mic live")
-                    micAt.value = System.currentTimeMillis()
-                    chunker.add(bytes) { chunk ->
-                        val t = sending.get() ?: return@add
-                        val rms = rmsOf(chunk)
-                        if (rms > loudest) loudest = rms
-                        val talking = t.talking
-                        val pass = guard.pass(rms, talking)
-                        if (pass && rms > SPEECH_LEVEL) { userAt.value = System.currentTimeMillis(); if (talking) over++ }
-                        t.send(if (pass) chunk else silence)
-                    }
-                }
-            }
-            camera.stream.start().fold(onSuccess = {}, onFailure = { e, _ -> error("stream start: ${e.description}") })
-            withTimeoutOrNull(15_000) { micAt.first { it != 0L } } ?: error("no audio from the glasses mic")
+            jobs += launch { speech.errors.collect { e -> if (e != null) say("Speech error: ${e.description}") } }
+            speech.start().fold(onSuccess = {}, onFailure = { e, _ -> error("speech start: ${e.description}") })
+            withTimeoutOrNull(10_000) { speech.state.first { it == SpeechState.STARTED } } ?: error("the glasses didn't start listening")
+            say("Speech: listening (${speech.locale.value})")
 
-            val you = MutableStateFlow("")
             val said = MutableStateFlow("")
-            // Duplex first. If Google rejects a setting, try without the optional ones; then the older live model.
-            for ((model, bare) in listOf(LiveTalk.DUPLEX to false, LiveTalk.DUPLEX to true, LiveTalk.LIVE1 to true)) {
+            // If Google rejects one of the optional settings, try again without them.
+            for (bare in listOf(false, true)) {
                 if (stop.isCompleted) return@coroutineScope null
-                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), model, bare, { say(it) }) { user, text -> if (user) you.value = text else said.value = text }
+                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), bare, { say(it) }) { user, text -> if (!user) said.value = text }
                 talk = t
                 t.open()
                 val r = withTimeoutOrNull(12_000) { t.ready.await() ?: "" } ?: "no answer from Google"
-                if (r.isEmpty()) { say("Live: connected to $model${if (bare) " (basic settings)" else ""}"); break }
-                say("Live: $model${if (bare) " (basic settings)" else ""} didn't start: $r")
+                if (r.isEmpty()) { say("Live: connected to ${LiveTalk.MODEL}${if (bare) " (basic settings)" else ""}"); break }
+                say("Live: didn't start${if (bare) " (basic settings)" else ""}: $r")
                 t.close(); talk = null
                 if (r.startsWith("network")) break
             }
             val t = talk ?: error("couldn't start, see the log on the phone")
-            userAt.value = System.currentTimeMillis()
-            sending.set(t)
 
+            var heard = ""            // latest words, for the lens
+            var partial = ""          // words not yet sent
+            var partialAt = 0L
+            var sent = ""             // last words sent, so a late "final" version isn't sent twice
+            var sentAt = 0L
+            var heardAt = System.currentTimeMillis()
+            var turns = 0; var echoes = 0; var cutOffs = 0
+            /** Gemini's voice can only come back through the mic while it's playing, or just after. */
+            fun echoPossible() = t.talking || System.currentTimeMillis() - t.lastVoiceAt < 2500
+            fun send(text: String) {
+                partial = ""
+                val now = System.currentTimeMillis()
+                val w = LiveWords.words(text)
+                if (w.isEmpty()) return
+                if (now - sentAt < 5000 && w.take(LiveWords.words(sent).size) == LiveWords.words(sent)) return
+                if (echoPossible() && LiveWords.isEcho(text, said.value)) { echoes++; say("Ignored (Gemini's own voice): ${text.take(60)}"); return }
+                heard = text; heardAt = now; sent = text; sentAt = now
+                if (LiveWords.isStop(text)) { t.hush(); say("Heard: ${text.take(60)} (stopping)"); return }
+                turns++
+                say("Heard: ${text.take(60)}")
+                t.hush()
+                t.say(text)
+            }
+            jobs += launch {
+                speech.transcriptions.collect { r ->
+                    if (r == null || r.text.isBlank()) return@collect
+                    if (r.isFinal) { send(r.text); return@collect }
+                    if (r.text != partial) { partial = r.text; partialAt = System.currentTimeMillis() }
+                    if (t.talking && LiveWords.interrupts(r.text, said.value)) { cutOffs++; t.hush(); say("Interrupted by: ${r.text.take(60)}") }
+                }
+            }
+            // Speech recognition can stop by itself; start it again.
+            var restarts = 0
+            jobs += launch {
+                speech.state.collect { st ->
+                    if (st == SpeechState.STOPPED && restarts < 200) { restarts++; delay(300); speech.start() }
+                }
+            }
             // Redraw at most about once a second, and only when something changed.
             jobs += launch {
                 var shown = ""
                 while (true) {
                     val title = if (t.talking) "GEMINI" else "LISTENING…"
-                    val key = title + "|" + you.value + "|" + said.value
-                    if (key != shown) { shown = key; liveScreen(title, you.value, said.value) }
+                    val you = partial.takeIf { it.isNotEmpty() && !echoPossible() } ?: heard
+                    val key = title + "|" + you + "|" + said.value
+                    if (key != shown) { shown = key; liveScreen(title, you, said.value) }
                     delay(1100)
                 }
             }
@@ -971,25 +981,24 @@ object Glasses {
             var why: String
             while (true) {
                 val now = System.currentTimeMillis()
+                // In case the glasses never mark a sentence as final: send it once it hasn't changed for 2 s.
+                if (partial.isNotEmpty() && now - partialAt > 2000) send(partial)
                 why = when {
                     stop.isCompleted -> stop.await()
                     t.ended.isCompleted -> "stopped: " + t.ended.await()
-                    now - micAt.value > 6000 -> "stopped: the glasses mic went quiet (link lost?)"
-                    now - maxOf(userAt.value, t.lastVoiceAt) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
+                    now - maxOf(heardAt, t.lastVoiceAt) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
                     now - t0 > LIVE_MAX_MS -> "ended at the ${LIVE_MAX_MS / 60_000} minute limit"
                     else -> ""
                 }
                 if (why.isNotEmpty()) break
                 delay(200)
             }
-            say("Live: $why, ${(System.currentTimeMillis() - t0) / 1000} s. Mic loudest $loudest, echo ${guard.echo.toInt()}, " +
-                "needed ${guard.threshold} to talk over Gemini, talked over ${over / 10.0} s")
+            say("Live: $why, ${(System.currentTimeMillis() - t0) / 1000} s. $turns sent, $cutOffs interruptions, $echoes echoes ignored, $restarts speech restarts")
             if (why == "ended by you") null else "Live " + why.take(120)
         } finally {
             talk?.close()
             jobs.forEach { it.cancel() }
-            try { camera.stop() } catch (e: Exception) { say("Live: camera stop: ${e.message}") }
-            if (talk == null) say("Live: closed after ${(System.currentTimeMillis() - began) / 1000} s")
+            try { speech.stop(); s.removeSpeech() } catch (e: Exception) { say("Live: speech stop: ${e.message}") }
         }
     }
 
