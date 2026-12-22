@@ -23,6 +23,9 @@ import com.meta.wearable.dat.core.types.LinkState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.removeSpeech
+import com.meta.wearable.dat.speech.types.SpeechState
 import com.meta.wearable.dat.display.Display
 import com.meta.wearable.dat.display.addDisplay
 import com.meta.wearable.dat.display.removeDisplay
@@ -195,6 +198,7 @@ object Glasses {
     /** Drops everything tied to the current session so the next connect() starts from a clean slate. */
     private fun cleanup() {
         sessionJob?.cancel(); sessionJob = null
+        liveJob?.cancel(); liveJob = null
         homeLightId = null
         session = null; display = null; current = null; busy = false; standaloneOk = null; sessionScope = null
         displayUp.value = false
@@ -362,6 +366,7 @@ object Glasses {
                     text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
                     actions()
                     buttonGroup {
+                        button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
                         button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                             onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                     }
@@ -836,6 +841,167 @@ object Glasses {
         }
     }
 
+    // ----- Live: a two-way conversation (see LiveTalk.kt) -----
+    private var liveJob: Job? = null
+    /** Completed by the End button. */
+    private var liveStop: CompletableDeferred<String>? = null
+
+    /** Safe to call from the glasses' tap thread. */
+    fun startLive() {
+        mainHandler.post {
+            say("Tap received: live")
+            if (busy) { say("Ignored: still working on the last request"); return@post }
+            leaveDevices()
+            val s = session ?: run { say("Not connected"); return@post }
+            if (display == null) { say("Display not ready"); return@post }
+            if (apiKey().isBlank()) { home("Add your Gemini key in the phone app."); return@post }
+            busy = true
+            mark(Link.BUSY)
+            speechDoneAt = 0L
+            tts?.stop()
+            val stop = CompletableDeferred<String>()
+            liveStop = stop
+            liveJob = scope.launch {
+                var note: String? = null
+                try {
+                    note = live(s, stop)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    say("Live failed: ${e.message}")
+                    note = "Live failed: ${e.message?.take(120)}"
+                } finally {
+                    // If the glasses closed the session, cleanup() has already reset all of this.
+                    if (session === s) {
+                        busy = false
+                        liveStop = null
+                        mark(if (display != null) Link.READY else Link.CONNECTING)
+                        home(note)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Text only, like the other status screens: the mic is on, and pictures are hard on the link then. */
+    private fun liveScreen(title: String, you: String, gemini: String) {
+        fun tail(t: String, n: Int) = if (t.length <= n) t else "…" + t.takeLast(n).substringAfter(' ')
+        show {
+            flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
+                header(IconName.THREE_DOT_SPEECH_BUBBLE, title)
+                if (you.isNotEmpty()) text(tail(you, 80), style = TextStyle.BODY, color = TextColor.SECONDARY)
+                if (gemini.isNotEmpty()) text(tail(gemini, 180), style = TextStyle.BODY)
+                buttonGroup {
+                    button("End", style = ButtonStyle.PRIMARY, iconName = IconName.CHECKMARK,
+                        onClick = { say("Tap received: end live"); liveStop?.complete("ended by you") }, actionRole = ActionRole.PRIMARY)
+                }
+            }
+        }
+    }
+
+    /** Runs one conversation until End, a long silence, the time limit or a problem. Returns a note for the home screen. */
+    private suspend fun live(s: DeviceSession, stop: CompletableDeferred<String>): String? = kotlinx.coroutines.coroutineScope {
+        liveScreen("CONNECTING…", "", "")
+        ensure(Permission.MICROPHONE)
+        // The glasses' own speech recognition: no camera (no white light), and their speakers keep working.
+        val speech = s.addSpeech().fold(onSuccess = { it }, onFailure = { e, _ -> error("speech: ${e.description}") })
+        var talk: LiveTalk? = null
+        val jobs = mutableListOf<Job>()
+        try {
+            jobs += launch { speech.errors.collect { e -> if (e != null) say("Speech error: ${e.description}") } }
+            speech.start().fold(onSuccess = {}, onFailure = { e, _ -> error("speech start: ${e.description}") })
+            withTimeoutOrNull(10_000) { speech.state.first { it == SpeechState.STARTED } } ?: error("the glasses didn't start listening")
+            say("Speech: listening (${speech.locale.value})")
+
+            val said = MutableStateFlow("")
+            // If Google rejects one of the optional settings, try again without them.
+            for (bare in listOf(false, true)) {
+                if (stop.isCompleted) return@coroutineScope null
+                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), bare, { say(it) }) { user, text -> if (!user) said.value = text }
+                talk = t
+                t.open()
+                val r = withTimeoutOrNull(12_000) { t.ready.await() ?: "" } ?: "no answer from Google"
+                if (r.isEmpty()) { say("Live: connected to ${LiveTalk.MODEL}${if (bare) " (basic settings)" else ""}"); break }
+                say("Live: didn't start${if (bare) " (basic settings)" else ""}: $r")
+                t.close(); talk = null
+                if (r.startsWith("network")) break
+            }
+            val t = talk ?: error("couldn't start, see the log on the phone")
+
+            var heard = ""            // latest words, for the lens
+            var partial = ""          // words not yet sent
+            var partialAt = 0L
+            var sent = ""             // last words sent, so a late "final" version isn't sent twice
+            var sentAt = 0L
+            var heardAt = System.currentTimeMillis()
+            var turns = 0; var echoes = 0; var cutOffs = 0
+            /** Gemini's voice can only come back through the mic while it's playing, or just after. */
+            fun echoPossible() = t.talking || System.currentTimeMillis() - t.lastVoiceAt < 2500
+            fun send(text: String) {
+                partial = ""
+                val now = System.currentTimeMillis()
+                val w = LiveWords.words(text)
+                if (w.isEmpty()) return
+                if (now - sentAt < 5000 && w.take(LiveWords.words(sent).size) == LiveWords.words(sent)) return
+                if (echoPossible() && LiveWords.isEcho(text, said.value)) { echoes++; say("Ignored (Gemini's own voice): ${text.take(60)}"); return }
+                heard = text; heardAt = now; sent = text; sentAt = now
+                if (LiveWords.isStop(text)) { t.hush(); say("Heard: ${text.take(60)} (stopping)"); return }
+                turns++
+                say("Heard: ${text.take(60)}")
+                t.hush()
+                t.say(text)
+            }
+            jobs += launch {
+                speech.transcriptions.collect { r ->
+                    if (r == null || r.text.isBlank()) return@collect
+                    if (r.isFinal) { send(r.text); return@collect }
+                    if (r.text != partial) { partial = r.text; partialAt = System.currentTimeMillis() }
+                    if (t.talking && LiveWords.interrupts(r.text, said.value)) { cutOffs++; t.hush(); say("Interrupted by: ${r.text.take(60)}") }
+                }
+            }
+            // Speech recognition can stop by itself; start it again.
+            var restarts = 0
+            jobs += launch {
+                speech.state.collect { st ->
+                    if (st == SpeechState.STOPPED && restarts < 200) { restarts++; delay(300); speech.start() }
+                }
+            }
+            // Redraw at most about once a second, and only when something changed.
+            jobs += launch {
+                var shown = ""
+                while (true) {
+                    val title = if (t.talking) "GEMINI" else "LISTENING…"
+                    val you = partial.takeIf { it.isNotEmpty() && !echoPossible() } ?: heard
+                    val key = title + "|" + you + "|" + said.value
+                    if (key != shown) { shown = key; liveScreen(title, you, said.value) }
+                    delay(1100)
+                }
+            }
+            val t0 = System.currentTimeMillis()
+            var why: String
+            while (true) {
+                val now = System.currentTimeMillis()
+                // In case the glasses never mark a sentence as final: send it once it hasn't changed for 2 s.
+                if (partial.isNotEmpty() && now - partialAt > 2000) send(partial)
+                why = when {
+                    stop.isCompleted -> stop.await()
+                    t.ended.isCompleted -> "stopped: " + t.ended.await()
+                    now - maxOf(heardAt, t.lastVoiceAt) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
+                    now - t0 > LIVE_MAX_MS -> "ended at the ${LIVE_MAX_MS / 60_000} minute limit"
+                    else -> ""
+                }
+                if (why.isNotEmpty()) break
+                delay(200)
+            }
+            say("Live: $why, ${(System.currentTimeMillis() - t0) / 1000} s. $turns sent, $cutOffs interruptions, $echoes echoes ignored, $restarts speech restarts")
+            if (why == "ended by you") null else "Live " + why.take(120)
+        } finally {
+            talk?.close()
+            jobs.forEach { it.cancel() }
+            try { speech.stop(); s.removeSpeech() } catch (e: Exception) { say("Live: speech stop: ${e.message}") }
+        }
+    }
+
     private class Capture(val photo: Bitmap?, val wav: ByteArray?)
 
     /**
@@ -1092,6 +1258,9 @@ object Glasses {
 
     /** Loudness that counts as speech. 600 was too strict outdoors (a real question peaked at 292). */
     private const val SPEECH_LEVEL = 250
+    /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
+    private const val LIVE_QUIET_MS = 45_000L
+    private const val LIVE_MAX_MS = 10 * 60_000L
 
     private fun wavOf(pcm: ByteArray, rate: Int = 16000): ByteArray {
         val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
