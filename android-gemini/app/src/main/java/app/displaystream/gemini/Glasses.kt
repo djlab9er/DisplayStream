@@ -944,7 +944,7 @@ object Glasses {
             // Duplex first. If Google rejects a setting, try without the optional ones; then the older live model.
             for ((model, bare) in listOf(LiveTalk.DUPLEX to false, LiveTalk.DUPLEX to true, LiveTalk.LIVE1 to true)) {
                 if (stop.isCompleted) return@coroutineScope null
-                val t = LiveTalk(apiKey(), model, bare, { say(it) }) { user, text -> if (user) you.value = text else said.value = text }
+                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), model, bare, { say(it) }) { user, text -> if (user) you.value = text else said.value = text }
                 talk = t
                 t.open()
                 val r = withTimeoutOrNull(12_000) { t.ready.await() ?: "" } ?: "no answer from Google"

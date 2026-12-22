@@ -1,7 +1,10 @@
 package app.displaystream.gemini
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
@@ -27,6 +30,7 @@ import java.util.concurrent.TimeUnit
  * the glasses like the spoken answers do. The socket must keep getting audio (silence counts) or Google ends it.
  */
 class LiveTalk(
+    context: Context,
     private val key: String,
     private val model: String,
     /** Leave out the optional settings (voice, search, thinking) in case the server rejects one of them. */
@@ -61,14 +65,44 @@ class LiveTalk(
             AudioTrack.getMinBufferSize(RATE_OUT, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)))
         .build()
 
+    private val audio = context.getSystemService(AudioManager::class.java)
+
+    /** Prefer the glasses when several Bluetooth speakers are connected; otherwise leave the choice to Android. */
+    private fun preferGlasses() {
+        val out = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val bt = out.filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+        val glasses = bt.firstOrNull { d -> listOf("ray-ban", "meta", "rb ").any { d.productName.toString().lowercase().contains(it) } }
+        if (glasses != null) track.preferredDevice = glasses
+        log("Live sound: Bluetooth outputs ${bt.map { it.productName }.ifEmpty { listOf("none") }}")
+    }
+
+    /** Says where the voice really went, to explain "I can't hear it". */
+    private fun logRoute() {
+        val d = track.routedDevice
+        val kind = when (d?.type) {
+            null -> "nowhere"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "phone speaker"
+            else -> "type ${d.type}"
+        }
+        log("Live sound: playing to $kind ${d?.productName ?: ""}, media volume " +
+            "${audio.getStreamVolume(AudioManager.STREAM_MUSIC)}/${audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}, " +
+            "played ${track.playbackHeadPosition / (RATE_OUT / 10) / 10.0} s")
+    }
+
     fun open() {
+        preferGlasses()
         track.play()
         scope.launch {
+            var voiced = 0
             for (chunk in voice) {
                 // The stream also carries silence, so judge by loudness whether Gemini is really talking.
                 if (rmsOf(chunk) > 60) {
                     val now = System.currentTimeMillis()
                     lastVoiceAt = now
+                    val before = voiced
+                    voiced += chunk.size
+                    if (before < RATE_OUT * 4 && voiced >= RATE_OUT * 4) logRoute() // once, after 2 s of voice
                     // Piece length + our buffer + Bluetooth delay to the glasses.
                     talkingUntil = now + chunk.size * 1000L / (RATE_OUT * 2) + 700
                 }
@@ -173,7 +207,7 @@ class LiveTalk(
         private const val INSTRUCTIONS =
             "You are a friendly voice assistant in the wearer's smart glasses. You hear them through the glasses' microphone " +
                 "and they hear you in the glasses' speakers. Keep replies short and natural, usually one or two sentences, " +
-                "unless they ask for more. If they talk over you, stop and listen. Ignore background voices that aren't talking to you. " +
+                "but when they ask for something long, like a story, tell it in full. Don't mention the glasses unless they do. If they talk over you, stop and listen. Ignore background voices that aren't talking to you. " +
                 "You can't see anything and can't control any devices; say so if asked."
         private val http = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
