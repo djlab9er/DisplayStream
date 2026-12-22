@@ -37,31 +37,48 @@
   function close() {
     if (timer) { clearTimeout(timer); timer = null; }
     if (retry) { clearTimeout(retry); retry = null; }
-    if (peer) { try { peer.destroy(); } catch (e) {} peer = null; }
+    // Forget the peer before destroying it: destroy() reports "disconnected" at once, which counted every failure twice.
+    var old = peer; peer = null;
+    if (old) { try { old.destroy(); } catch (e) {} }
   }
   function noPhone(msg) {
     setStatus(msg);
     showCode(true);
     close();
   }
+  // What went wrong last time on the first route (ntfy), for the message below.
+  var ntfyWhy = '';
+  var run = 0; // changes on every start(), so a late probe never writes over a newer status
+
+  // Is it the glasses' internet, or only the relays? Fetch a tiny file from this app's own site.
+  function probe(cb) {
+    var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 4000);
+    fetch('probe.txt?t=' + Date.now(), { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { clearTimeout(t); cb(r.ok); }, function () { clearTimeout(t); cb(false); });
+  }
+
   // The glasses' network can take a few seconds to come up right after an app opens, so a failed
-  // first attempt is retried a few times before giving up.
+  // attempt is retried for about a minute before giving up. Says why, and that the voice route still works.
   function again(why) {
     if (answered) return;
     close();
-    if (tries < 15) {
-      tries++;
-      setStatus('Connecting… (' + tries + ')');
-      retry = setTimeout(function () { attempt(); }, 3000);
-    } else {
-      setStatus('No network (' + why + '). Tap Start Gemini to try again.');
-      showCode(true);
-    }
+    var more = tries < 15;
+    tries++;
+    var n = tries, mine = run;
+    if (n === 1) setStatus('Connecting…');
+    if (more) retry = setTimeout(attempt, 3000);
+    if (n > 1) probe(function (online) {
+      if (answered || mine !== run || tries !== n) return;
+      setStatus((online ? "Can't reach the launch service (" + (ntfyWhy || 'ntfy ?') + ', ' + why + ').'
+                        : 'The glasses have no internet right now.') +
+        ' Say "Hey Meta, start Gemini" instead.' + (more ? ' Still trying (' + n + ')…' : ' Or tap Start Gemini to try again.'));
+    });
   }
 
   // Primary route: a plain HTTPS request to ntfy.sh (the phone app listens on the same topic).
   // If that fails, fall back to the PeerJS broker route below.
-  function start() { tries = 0; answered = false; attempt(); }
+  function start() { run++; tries = 0; answered = false; attempt(); }
   window.addEventListener('online', function () { if (!answered) start(); });
 
   function attempt() {
@@ -75,13 +92,13 @@
       .then(function (r) {
         clearTimeout(t); done = true;
         if (r.ok) setStatus('Sent. Gemini should appear in a few seconds.');
-        else go();
-      }, function () { clearTimeout(t); if (!done) go(); });
+        else { ntfyWhy = 'ntfy ' + r.status; go(); }
+      }, function (e) { clearTimeout(t); if (!done) { ntfyWhy = 'ntfy ' + ((e && e.name) === 'AbortError' ? 'timeout' : 'failed'); go(); } });
   }
 
   function go() {
     close();
-    setStatus('Contacting your phone…');
+    if (!tries) setStatus('Contacting your phone…');
     // Same PeerJS loader and broker connection the Cast app uses on the glasses.
     window.pgPeerReady.then(function () {
       if (answered) return;
