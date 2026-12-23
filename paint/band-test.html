@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1.0, user-scalable=no">
+<meta name="mrbd-web-app-capable" content="yes">
+<meta name="application-name" content="Band Test">
+<title>Band Test</title>
+<style>
+/* touch-action:none on body is the drag opt-in. The glasses read it once, at page load. */
+html,body{margin:0;background:#000;color:#fff;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+body{position:relative;width:600px;height:600px;font:600 21px/1.35 system-ui,sans-serif}
+canvas{position:absolute;inset:0;width:600px;height:600px}
+#top,#bot{position:absolute;left:36px;right:36px;pointer-events:none}
+#top{top:24px}
+#bot{bottom:26px;font-variant-numeric:tabular-nums}
+#say{font-size:28px;margin:0 0 10px;text-align:center}
+#chk{display:flex;justify-content:space-between;margin:0;padding:0;list-style:none}
+#chk li{color:#aaa}
+#chk li.on{color:#7dff6b}
+#bot div{white-space:nowrap;overflow:hidden}
+</style>
+</head>
+<body>
+<canvas id="c" width="600" height="600"></canvas>
+<div id="top">
+  <p id="say">Pinch, hold and move your hand</p>
+  <ul id="chk"><li id="k-pinch">○ Pinch</li><li id="k-drag">○ Drag</li><li id="k-lift">○ Release</li><li id="k-swipe">○ Swipe</li><li id="k-hover">○ Hover</li></ul>
+</div>
+<div id="bot"><div id="l1"></div><div id="l2"></div><div id="l3"></div><div id="l4"></div></div>
+<script>
+/* Band Test: shows what the Neural Band sends to a web page. Nothing is saved or sent anywhere. */
+(function () {
+  var $ = function (i) { return document.getElementById(i); };
+  var g = $('c').getContext('2d');
+  var COLORS = ['#22e6ff', '#ff4fd8', '#ffa034', '#b6ff3c', '#b48cff'], color = 0;
+  var TAP_PX = 6, DRAG_PX = 40, DRAG_MOVES = 5, STEP = 50;
+
+  var pen = { x: 300, y: 300 }, strokes = [], cur = null, seen = {}, last = 'nothing yet';
+  var n = { enter: 0, down: 0, up: 0, cancel: 0, hover: 0 };
+  var id = null, px = 0, py = 0, travel = 0, moves = 0, t0 = 0, rate = 0, jump = 0, start = '-', type = '-', best = 0, raw = '';
+
+  function see(k) { seen[k] = true; }
+  function clamp(v) { return Math.max(0, Math.min(600, v)); }
+
+  function down(e) {
+    if (id !== null) return;
+    id = e.pointerId; px = e.clientX; py = e.clientY; travel = 0; moves = 0; t0 = e.timeStamp;
+    n.down++; type = e.pointerType || '?'; start = Math.round(px) + ',' + Math.round(py);
+    try { document.body.setPointerCapture(id); } catch (x) {}
+    cur = { c: COLORS[color], p: [[pen.x, pen.y]] }; strokes.push(cur);
+    see('pinch'); last = 'pointerdown'; raw = ' ' + start; draw();
+  }
+  function move(e) {
+    if (id === null) { n.hover++; see('hover'); last = 'move without pinch'; raw = ''; draw(); return; }
+    if (e.pointerId !== id) return;
+    var dx = e.clientX - px, dy = e.clientY - py, d = Math.hypot(dx, dy);
+    px = e.clientX; py = e.clientY;
+    if (!d) return;
+    moves++; travel += d; jump = Math.max(jump, d);
+    var ms = e.timeStamp - t0; if (ms > 100) rate = Math.round(moves / ms * 1000);
+    pen.x = clamp(pen.x + dx); pen.y = clamp(pen.y + dy);
+    cur.p.push([pen.x, pen.y]);
+    if (travel >= DRAG_PX && moves >= DRAG_MOVES) see('drag');
+    last = 'pointermove'; raw = ' ' + px.toFixed(1) + ',' + py.toFixed(1) + '  Δ ' + dx.toFixed(1) + ',' + dy.toFixed(1); draw();
+  }
+  function end(e, why) {
+    if (id === null || (e && e.pointerId !== undefined && e.pointerId !== id)) return;
+    id = null; best = Math.max(best, Math.round(travel));
+    if (why === 'pointerup') { n.up++; see('lift'); } else n.cancel++;
+    if (travel <= TAP_PX) { strokes.pop(); if (why === 'pointerup') color = (color + 1) % COLORS.length; }
+    cur = null; last = why; raw = ''; draw();
+  }
+
+  addEventListener('pointerdown', down);
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', function (e) { end(e, 'pointerup'); });
+  addEventListener('pointercancel', function (e) { end(e, 'pointercancel'); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) end(null, 'page hidden'); });
+  addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  var DIR = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  addEventListener('keydown', function (e) {
+    var d = DIR[e.key];
+    if (d) {
+      e.preventDefault(); see('swipe');
+      if (id === null) { pen.x = clamp(pen.x + d[0] * STEP); pen.y = clamp(pen.y + d[1] * STEP); }
+    } else if (e.key === 'Enter') { e.preventDefault(); n.enter++; see('pinch'); }
+    last = 'key ' + e.key; raw = ''; draw();
+  });
+
+  function draw() {
+    g.clearRect(0, 0, 600, 600);
+    g.lineCap = g.lineJoin = 'round'; g.lineWidth = 9;
+    strokes.forEach(function (s) {
+      g.strokeStyle = s.c; g.beginPath(); g.moveTo(s.p[0][0], s.p[0][1]);
+      for (var i = 1; i < s.p.length; i++) g.lineTo(s.p[i][0], s.p[i][1]);
+      g.stroke();
+    });
+    g.beginPath(); g.arc(pen.x, pen.y, id === null ? 13 : 8, 0, 7);
+    g.lineWidth = 4; g.strokeStyle = g.fillStyle = COLORS[color];
+    if (id === null) g.stroke(); else g.fill();
+
+    ['pinch', 'drag', 'lift', 'swipe', 'hover'].forEach(function (k) {
+      var li = $('k-' + k); li.className = seen[k] ? 'on' : '';
+      li.textContent = (seen[k] ? '●' : '○') + li.textContent.slice(1);
+    });
+    $('say').textContent = id !== null ? 'PINCHED' : !seen.drag ? 'Pinch, hold and move your hand'
+      : !seen.swipe ? 'Drag works. Now swipe your thumb' : 'Drag works. Take a screenshot';
+    $('l1').textContent = 'Last: ' + last + raw;
+    $('l2').textContent = 'Enter ' + n.enter + ' · down ' + n.down + ' · up ' + n.up + ' · cancel ' + n.cancel;
+    $('l3').textContent = 'Drag ' + Math.round(travel) + ' px · longest ' + best + ' · ' + rate + '/s · jump ' + Math.round(jump);
+    $('l4').textContent = 'Start ' + start + ' · ' + type + ' · hover ' + n.hover;
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
