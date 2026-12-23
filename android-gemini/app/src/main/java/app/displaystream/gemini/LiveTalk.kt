@@ -48,11 +48,13 @@ fun rmsOf(pcm: ByteArray): Int {
 class LiveTalk(
     context: Context,
     private val key: String,
-    /** Leave out the optional settings (voice, search, thinking) in case the server rejects one of them. */
-    private val bare: Boolean,
+    /** 0 = everything, 1 = only home control, 2 = just talk; for when the server rejects one of the settings. */
+    private val fallback: Int,
     private val log: (String) -> Unit,
     /** (from the wearer?, text so far). Called on a background thread. */
     private val onText: (Boolean, String) -> Unit,
+    /** Runs a home control call: (function, arguments) -> (is it an error?, result). */
+    private val onCall: suspend (String, JSONObject) -> Pair<Boolean, JSONObject>,
 ) {
     /** Completes with null once the conversation is open, or with what went wrong. */
     val ready = CompletableDeferred<String?>()
@@ -145,8 +147,11 @@ class LiveTalk(
         put("model", MODEL)
         put("store", false) // required for live conversations
         put("system_instruction", INSTRUCTIONS)
-        if (!bare) {
-            put("tools", JSONArray().put(JSONObject().put("type", "google_search")))
+        if (fallback < 2) put("tools", JSONArray().apply {
+            HomeTools.declarations().forEach { put(it) }
+            if (fallback == 0) put(JSONObject().put("type", "google_search"))
+        })
+        if (fallback == 0) {
             put("generation_config", JSONObject()
                 .put("thinking_level", "low")
                 .put("speech_config", JSONArray().put(JSONObject().put("voice", "Fola").put("language", "en-US"))))
@@ -197,6 +202,7 @@ class LiveTalk(
                 }
             }
             "output.transcript.stop" -> { fromUser.remove(id); words.remove(id) }
+            "function_call" -> call(e)
             "error" -> finish("Google: " + (e.optJSONObject("error")?.optString("message") ?: raw).take(200))
             "interaction.completed", "interaction.cancelled", "interaction.requires_reconnection" -> finish(type)
             "interaction.status_update" -> {
@@ -204,6 +210,19 @@ class LiveTalk(
                 if (st == "in_progress") ready.complete(null)
                 if (st == "failed" || st == "completed" || st == "cancelled") finish("status $st")
             }
+        }
+    }
+
+    private fun call(e: JSONObject) {
+        val name = e.optString("name")
+        val args = e.optJSONObject("arguments") ?: try { JSONObject(e.optString("arguments")) } catch (x: Exception) { JSONObject() }
+        log("Live: Gemini calls $name $args")
+        scope.launch {
+            val (isError, result) = onCall(name, args)
+            log("Live: result ${result.toString().take(300)}")
+            if (closing) return@launch
+            ws?.send(JSONObject().put("event_type", "function_result").put("call_id", e.optString("call_id"))
+                .put("name", name).put("is_error", isError).put("result", result).toString())
         }
     }
 
@@ -230,7 +249,10 @@ class LiveTalk(
             "You are a friendly voice assistant in the wearer's smart glasses. You get their words as " +
                 "text from the glasses' speech recognition, so expect small mistakes, and they hear you in the glasses' speakers. Keep replies short and natural, usually one or two sentences, " +
                 "but when they ask for something long, like a story, tell it in full. Don't mention the glasses unless they do. If a message looks like stray background talk, reply very briefly. " +
-                "You can't see anything and can't control any devices; say so if asked."
+                "You can switch, dim and colour the wearer's lights and smart plugs with your functions. Do it only when they clearly ask, " +
+                "do it right away without asking for confirmation, and don't say it's done before the result arrives. Then confirm in a " +
+                "few words, and say so if something didn't respond or is offline. If a name isn't found, pick the obvious match from " +
+                "the available devices or ask. You can't see anything; say so if asked."
         private val http = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
