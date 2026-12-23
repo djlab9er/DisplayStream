@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 
 /** Foreground service: keeps the glasses session alive with the phone locked, and listens for the glasses launcher. */
 class KeepAliveService : Service() {
@@ -33,7 +35,10 @@ class KeepAliveService : Service() {
         if (code != listenerCode) {
             listener?.stop(); listener = null; listenerCode = code
             if (code.isNotEmpty()) {
-                listener = LaunchListener(code) { Glasses.launchFromGlasses() }.also { it.start() }
+                val main = Handler(Looper.getMainLooper())
+                listener = LaunchListener(code, log = { m -> main.post { AppLog.add(m) } }) {
+                    main.post { Glasses.launchFromGlasses() }
+                }.also { it.start() }
             }
         }
         return START_STICKY

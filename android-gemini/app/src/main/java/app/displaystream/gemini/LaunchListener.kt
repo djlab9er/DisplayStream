@@ -1,98 +1,142 @@
 package app.displaystream.gemini
 
-import android.os.Handler
-import android.os.Looper
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import org.json.JSONObject
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Waits on PeerJS's public broker under id "pggem-<code>". When the glasses web app (gemini/index.html)
- * pings that id, [onLaunch] runs and the glasses get an ANSWER back so they can say "starting".
+ * Waits for the Gemini web app on the glasses (gemini/gemini.js) to ask for a start, on two free public MQTT relays
+ * at once so either can be down. [onLaunch] runs once per request and the page gets an OK back.
+ * Both callbacks come from a background thread.
+ *
+ * Earlier relays that stopped working (Dec 2026): ntfy.sh refuses messages from web pages, and PeerJS's broker
+ * refuses some mobile networks.
  */
-class LaunchListener(private val code: String, private val onLaunch: () -> Unit) {
-    private val client = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build()
-    private val main = Handler(Looper.getMainLooper())
-    private var ws: WebSocket? = null
-    private var beat: Runnable? = null
-    @Volatile private var stopped = false
+class LaunchListener(
+    code: String,
+    private val log: (String) -> Unit,
+    relays: Map<String, String> = RELAYS,
+    private val onLaunch: () -> Unit,
+) {
+    private val words = LaunchWords(code)
+    private val client = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
+    private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val links = relays.map { (name, url) -> Link(name, url) }
+    private val seen = LinkedHashSet<String>()
+    private var stopped = false
+    private var wasReady: Boolean? = null
 
-    private var ntfy: WebSocket? = null
-
-    fun start() { stopped = false; open(); openNtfy() }
-
-    private fun open() {
-        if (stopped) return
-        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
-        val url = "wss://0.peerjs.com/peerjs?key=peerjs&id=pggem-$code&token=$token"
-        ws = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val m = try { JSONObject(text) } catch (e: Exception) { return }
-                when (m.optString("type")) {
-                    "OPEN" -> startBeat(webSocket)
-                    "OFFER" -> {
-                        val src = m.optString("src")
-                        if (src.startsWith("pgglaunch-")) {
-                            val payload = JSONObject().put("type", "launch").put("connectionId", "launch")
-                            webSocket.send(JSONObject().put("type", "ANSWER").put("dst", src).put("payload", payload).toString())
-                            main.post { onLaunch() }
-                        }
-                    }
-                    "ID-TAKEN" -> retry()
-                }
-            }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = retry()
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = retry()
-        })
-    }
-
-    /** Second relay (ntfy.sh): the glasses page can POST to a topic with a plain fetch(). */
-    private fun openNtfy() {
-        if (stopped) return
-        val url = "wss://ntfy.sh/pggem-${code.lowercase()}/ws"
-        ntfy = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val m = try { JSONObject(text) } catch (e: Exception) { return }
-                if (m.optString("event") == "message") main.post { onLaunch() }
-            }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = retryNtfy()
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = retryNtfy()
-        })
-    }
-
-    private fun retryNtfy() {
-        if (stopped) return
-        main.postDelayed({ openNtfy() }, 5000)
-    }
-
-    private fun startBeat(w: WebSocket) {
-        beat?.let { main.removeCallbacks(it) }
-        val r = object : Runnable {
-            override fun run() {
-                if (stopped || ws !== w) return
-                w.send("""{"type":"HEARTBEAT"}""")
-                main.postDelayed(this, 5000)
-            }
-        }
-        beat = r
-        main.postDelayed(r, 5000)
-    }
-
-    private fun retry() {
-        if (stopped) return
-        beat?.let { main.removeCallbacks(it) }
-        main.postDelayed({ open() }, 5000)
-    }
+    fun start() = run { links.forEach { it.open() } }
 
     fun stop() {
-        stopped = true
-        beat?.let { main.removeCallbacks(it) }
-        ws?.close(1000, null)
-        ntfy?.close(1000, null)
-        client.dispatcher.executorService.shutdown()
+        run {
+            stopped = true
+            links.forEach { it.drop() }
+            client.dispatcher.executorService.shutdown()
+            worker.shutdownNow()
+        }
+    }
+
+    /** Everything below happens on the worker thread, so no locks are needed. */
+    private fun run(job: () -> Unit) { try { worker.execute { if (!stopped) job() } } catch (_: RejectedExecutionException) {} }
+    private fun later(sec: Long, job: () -> Unit): ScheduledFuture<*> =
+        worker.schedule({ if (!stopped) job() }, sec, TimeUnit.SECONDS)
+
+    /** Logs only when the launcher as a whole starts or stops being reachable, not every reconnect of one relay. */
+    private fun report(why: String) {
+        val up = links.filter { it.ready }
+        if (up.isNotEmpty() == wasReady) return
+        if (up.isEmpty() && links.any { !it.tried }) return
+        wasReady = up.isNotEmpty()
+        log(if (up.isNotEmpty()) "Glasses launcher: ready (${up.joinToString { it.name }})" else "Glasses launcher: offline, retrying ($why)")
+    }
+
+    private fun heard(link: Link, text: String) {
+        when (val ask = words.read(text, System.currentTimeMillis() / 1000)) {
+            is LaunchWords.Ask.Go -> {
+                link.send(Mqtt.publish(words.okTopic, words.ok(ask.id)))
+                if (!seen.add(ask.id)) return
+                if (seen.size > 50) seen.remove(seen.first())
+                onLaunch()
+            }
+            is LaunchWords.Ask.WrongTime -> if (seen.add(text)) log("Glasses launcher: ignored a request whose clock is off by ${ask.offBySec} s")
+            LaunchWords.Ask.NotOurs -> {}
+        }
+    }
+
+    private inner class Link(val name: String, private val url: String) {
+        var ready = false
+        var tried = false
+        private var ws: WebSocket? = null
+        private var fails = 0
+        private var beat: ScheduledFuture<*>? = null
+
+        fun send(b: ByteArray) { ws?.send(b.toByteString()) }
+
+        fun open() {
+            val reader = Mqtt.Reader()
+            val req = Request.Builder().url(url).header("Sec-WebSocket-Protocol", "mqtt").build()
+            ws = client.newWebSocket(req, object : WebSocketListener() {
+                private fun mine(w: WebSocket, job: () -> Unit) = run { if (ws === w) job() }
+
+                override fun onOpen(webSocket: WebSocket, response: Response) = mine(webSocket) {
+                    send(Mqtt.connect("dsg" + java.util.UUID.randomUUID().toString().replace("-", "").take(16), KEEP_ALIVE))
+                }
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) = mine(webSocket) {
+                    try { reader.feed(bytes.toByteArray()).forEach { got(it) } } catch (e: Exception) { lost("$name: $e") }
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = mine(webSocket) { lost("$name closed $code $reason".trim()) }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                    mine(webSocket) { lost("$name: ${response?.code ?: t.javaClass.simpleName} ${t.message.orEmpty()}".trim()) }
+            })
+        }
+
+        private fun got(p: Mqtt.Packet) {
+            when (p.type) {
+                Mqtt.CONNACK -> {
+                    val refused = p.body.getOrNull(1)?.toInt() ?: -1
+                    if (refused != 0) return lost("$name refused $refused")
+                    send(Mqtt.subscribe(words.topic))
+                }
+                Mqtt.SUBACK -> {
+                    if (p.body.lastOrNull() == 0x80.toByte()) return lost("$name refused the channel")
+                    ready = true; tried = true; fails = 0
+                    ping()
+                    report("")
+                }
+                Mqtt.PUBLISH -> Mqtt.message(p)?.let { (t, text) -> if (t == words.topic) heard(this, text) }
+            }
+        }
+
+        private fun ping() { beat?.cancel(false); beat = later(KEEP_ALIVE / 2L) { if (ready) { send(Mqtt.ping()); ping() } } }
+
+        fun drop() {
+            beat?.cancel(false); beat = null
+            ready = false
+            val old = ws; ws = null
+            old?.cancel()
+        }
+
+        private fun lost(why: String) {
+            drop()
+            tried = true
+            fails++
+            report(why)
+            later(minOf(3L * fails, 20L)) { if (ws == null) open() }
+        }
+    }
+
+    companion object {
+        private const val KEEP_ALIVE = 90
+        /** Keep in step with RELAYS in gemini/gemini.js. */
+        val RELAYS = mapOf("emqx" to "https://broker.emqx.io:8084/mqtt", "hivemq" to "https://broker.hivemq.com:8884/mqtt")
     }
 }
