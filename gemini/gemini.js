@@ -1,11 +1,13 @@
 /*
- * Launcher for the Gemini Glasses phone app. Opening this app on the glasses calls the phone
- * through PeerJS's public broker (the same one Cast uses). The phone app takes the incoming call as "start",
- * connects to the glasses and shows its Ask screen. The code is made once here and typed into the phone app once.
+ * Launcher for the Gemini Glasses phone app. Opening this app on the glasses sends a "start" message to the phone
+ * over two free public MQTT relays at once (either is enough), and the phone answers "ok" and opens its home screen
+ * on the glasses. The code is made once here and typed into the phone app once.
+ * The relays are public, so the code itself is never sent: the channel name is a hash of it and every message is
+ * signed with it. The phone's half is LaunchListener.kt and Mqtt.kt.
  */
 (function () {
-  // The call only has to ring, never connect, so don't look up this device's public address for it.
-  (window.PG_CONFIG = window.PG_CONFIG || {}).ICE_SERVERS = [];
+  // Keep in step with RELAYS in LaunchListener.kt.
+  var RELAYS = window.PGEM_RELAYS || { emqx: 'wss://broker.emqx.io:8084/mqtt', hivemq: 'wss://broker.hivemq.com:8884/mqtt' };
   var ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   var KEY = 'pgem.code';
   var $ = function (id) { return document.getElementById(id); };
@@ -34,112 +36,116 @@
 
   var code = loadCode();
   $('code').textContent = code;
-  var peer = null, answered = false, timer = null, tries = 0, retry = null;
+  var run = null; // the attempt in progress; anything belonging to an older one is ignored
 
-  function close() {
-    if (timer) { clearTimeout(timer); timer = null; }
-    if (retry) { clearTimeout(retry); retry = null; }
-    // Forget the peer before destroying it: destroy() reports "disconnected" at once, which counted every failure twice.
-    var old = peer; peer = null;
-    if (old) { try { old.destroy(); } catch (e) {} }
+  // ----- The few MQTT packets needed (same as Mqtt.kt) -----
+  function utf8(t) { return Array.from(new TextEncoder().encode(t)); }
+  function str(t) { var b = utf8(t); return [b.length >> 8, b.length & 255].concat(b); }
+  function packet(first, body) {
+    var out = [first], n = body.length;
+    do { var b = n & 127; n >>= 7; out.push(n ? b | 128 : b); } while (n);
+    return new Uint8Array(out.concat(body));
   }
-  function noPhone(msg) {
-    setStatus(msg);
-    showCode(true);
-    close();
+  function readPackets(buf, each) { // hands over whole packets, returns the bytes left over
+    for (;;) {
+      var len = 0, i = 1, b;
+      do { if (i >= buf.length) return buf; b = buf[i]; len |= (b & 127) << (7 * (i - 1)); i++; } while (b & 128 && i < 5);
+      if (buf.length < i + len) return buf;
+      each(buf[0] >> 4, buf.slice(i, i + len), buf[0] & 15);
+      buf = buf.slice(i + len);
+    }
   }
-  var run = 0; // changes on every start(), so a late probe never writes over a newer status
+
+  // ----- Signing with the launcher code (same as LaunchWords in Mqtt.kt) -----
+  function hex(buf) { return Array.from(new Uint8Array(buf)).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+  function bytes(t) { return new Uint8Array(utf8(t)); }
+  function sign(t) {
+    return crypto.subtle.importKey('raw', bytes(code), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+      .then(function (k) { return crypto.subtle.sign('HMAC', k, bytes(t)); })
+      .then(function (m) { return hex(m).slice(0, 32); });
+  }
 
   // Is it the glasses' internet, or only the relays? Fetch a tiny file from this app's own site.
-  function probe(cb) {
-    var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 4000);
-    fetch('probe.txt?t=' + Date.now(), { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-      .then(function (r) { clearTimeout(t); cb(r.ok); }, function () { clearTimeout(t); cb(false); });
-  }
-
-  // Which sites can the glasses reach at all? Shown small under the message, once per start, to tell a blocked
-  // relay from glasses that refuse every other site. "no-cors" succeeds whenever the server answers.
-  function diagnose() {
-    var mine = run;
-    var sites = [['this site', 'probe.txt?d=' + Date.now()], ['google', 'https://www.google.com/generate_204'],
-      ['github', 'https://api.github.com/zen'], ['cdn', 'https://unpkg.com/'],
-      ['peerjs', 'https://0.peerjs.com/']];
-    Promise.all(sites.map(function (x) {
-      var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-      var t = setTimeout(function () { if (ctl) ctl.abort(); }, 6000);
-      return fetch(x[1], { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-        .then(function () { clearTimeout(t); return x[0] + ' ok'; },
-              function (e) { clearTimeout(t); return x[0] + (e && e.name === 'AbortError' ? ' slow' : ' NO'); });
-    })).then(function (r) { if (mine === run && !answered) $('diag').textContent = 'Test: ' + r.join(', '); });
-  }
-
-  // The glasses' network can take a few seconds to come up right after an app opens, so a failed
-  // attempt is retried for about a minute before giving up. Says why, and that the voice route still works.
-  function again(why) {
-    if (answered) return;
-    close();
-    var more = tries < 15;
-    tries++;
-    var n = tries, mine = run;
-    if (n === 1) setStatus('Connecting…');
-    if (n === 2) diagnose();
-    if (more) retry = setTimeout(attempt, 3000);
-    if (n > 1) probe(function (online) {
-      if (answered || mine !== run || tries !== n) return;
-      setStatus((online ? "Can't reach the launch service (" + why + ').'
-                        : 'The glasses have no internet right now.') +
-        ' Say "Hey Meta, start Gemini" instead.' + (more ? ' Still trying (' + n + ')…' : ' Or tap Start Gemini to try again.'));
+  function online() {
+    return new Promise(function (done) {
+      setTimeout(function () { done(false); }, 4000);
+      fetch('probe.txt?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { done(r.ok); }, function () { done(false); });
     });
   }
 
-  function start() { run++; $('diag').textContent = ''; tries = 0; missing = 0; answered = false; attempt(); }
-  window.addEventListener('online', function () { if (!answered) start(); });
-
-  // ntfy.sh used to be the first route, but since December 2026 it refuses messages sent from web pages.
-  // The broker only passes on genuine PeerJS connection offers (anything else gets us disconnected), so this
-  // makes a normal connect() call. It reports "peer-unavailable" at once when the phone isn't listening.
-  var missing = 0;
-  function sent() { answered = true; close(); $('diag').textContent = ''; setStatus('Your phone got it. Gemini should appear in a few seconds.'); }
-
-  function attempt() {
-    close();
-    showCode(firstVisit);
-    if (!tries && !missing) setStatus('Contacting your phone…');
-    window.pgPeerReady.then(function () {
-      if (answered) return;
-      var me, conn;
-      try { me = peer = window.pgMakePeer('pgglaunch-' + makeCode()); }
-      catch (e) { again('start'); return; }
-      timer = setTimeout(function () { if (me === peer) again('timeout'); }, 10000);
-      me.on('open', function () {
-        if (me !== peer) return;
-        conn = me.connect('pggem-' + code, { reliable: true });
-        if (!conn) { again('connect'); return; }
-        check();
+  // One relay: connect, listen for the phone's "ok", then repeat the request until it comes. Reconnects if dropped.
+  function relay(r, name, url) {
+    var ws, buf = new Uint8Array(0), beat;
+    function again(why) {
+      clearInterval(beat);
+      r.state[name] = why;
+      if (r === run) r.timers.push(setTimeout(function () { if (r === run) relay(r, name, url); }, 3000));
+    }
+    try { ws = new WebSocket(url, 'mqtt'); } catch (e) { again(e.name); return; }
+    r.sockets.push(ws);
+    r.state[name] = r.state[name] || 'connecting';
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = function () { ws.send(packet(0x10, str('MQTT').concat([4, 2, 0, 60], str('dsg' + r.id)))); };
+    ws.onclose = function (e) { again('closed ' + e.code); };
+    ws.onmessage = function (m) {
+      var all = new Uint8Array(buf.length + m.data.byteLength);
+      all.set(buf); all.set(new Uint8Array(m.data), buf.length);
+      buf = readPackets(all, function (type, body) {
+        if (r !== run) return;
+        if (type === 2) {
+          if (body[1] !== 0) { r.state[name] = 'refused ' + body[1]; return; }
+          ws.send(packet(0x82, [0, 1].concat(str(r.topic + '/ok'), [0])));
+        } else if (type === 9) {
+          r.state[name] = 'ok'; r.reached = true;
+          var ask = function () { if (r === run && ws.readyState === 1) ws.send(packet(0x30, str(r.topic).concat(utf8(r.request)))); };
+          ask(); beat = setInterval(ask, 2500);
+        } else if (type === 3) {
+          var n = (body[0] << 8) | body[1];
+          if (new TextDecoder().decode(body.slice(2 + n)) === r.ok) finish('Starting Gemini… it will appear in a moment.', false);
+        }
       });
-      // Once the offer is out, two quiet seconds mean the broker handed it to the phone.
-      function check() {
-        if (me !== peer) return;
-        var pc = conn.peerConnection;
-        clearTimeout(timer);
-        if (pc && pc.localDescription) timer = setTimeout(function () { if (me === peer && !me.disconnected) sent(); }, 2000);
-        else if ((check.n = (check.n || 0) + 1) > 40) again('offer');
-        else timer = setTimeout(check, 200);
-      }
-      me.on('error', function (e) {
-        if (me !== peer) return;
-        var type = (e && e.type) || 'error';
-        if (type !== 'peer-unavailable') { again(type); return; }
-        // The phone reconnects to the broker within a few seconds of losing it, so give it a little time.
-        if (++missing > 4) { noPhone('Your phone isn\'t listening. Open the Gemini Glasses app on it, or say "Hey Meta, start Gemini".'); return; }
-        close();
-        setStatus('Looking for your phone…');
-        retry = setTimeout(attempt, 3000);
-      });
-      me.on('disconnected', function () { if (me === peer) again('offline'); });
-    }, function () { again('library'); });
+    };
   }
+
+  function stop() {
+    var r = run; run = null;
+    if (!r) return;
+    r.timers.forEach(clearTimeout);
+    r.sockets.forEach(function (w) { try { w.close(); } catch (e) {} });
+  }
+  function finish(msg, withCode) {
+    var r = run; stop();
+    setStatus(msg);
+    if (withCode) showCode(true);
+    $('diag').textContent = withCode && r ? why(r) : '';
+  }
+  function why(r) { return 'Relays: ' + Object.keys(r.state).map(function (k) { return k + ' ' + r.state[k]; }).join(', '); }
+  var VOICE = ' Or say "Hey Meta, start Gemini".';
+
+  function start() {
+    stop();
+    var r = run = { timers: [], sockets: [], state: {}, reached: false, id: hex(crypto.getRandomValues(new Uint8Array(8)).buffer) };
+    showCode(firstVisit);
+    $('diag').textContent = '';
+    setStatus('Contacting your phone…');
+    var at = function (sec, f) { r.timers.push(setTimeout(function () { if (r === run) f(); }, sec * 1000)); };
+    at(6, function () { setStatus(r.reached ? 'Looking for your phone…' : 'Connecting…'); });
+    at(25, function () {
+      if (r.reached) { finish('Your phone isn\'t answering. Open the Gemini Glasses app on it, then try again.' + VOICE, true); return; }
+      online().then(function (yes) {
+        if (r === run) finish((yes ? 'Can\'t reach the launch service.' : 'The glasses have no internet right now.') + ' Tap Start Gemini to try again.' + VOICE, true);
+      });
+    });
+    var ask = 'go.' + Math.floor(Date.now() / 1000) + '.' + r.id;
+    Promise.all([crypto.subtle.digest('SHA-256', bytes('topic:' + code)), sign(ask), sign('ok.' + r.id)]).then(function (x) {
+      if (r !== run) return;
+      r.topic = 'dsgem/' + hex(x[0]).slice(0, 24);
+      r.request = ask + '.' + x[1];
+      r.ok = 'ok.' + r.id + '.' + x[2];
+      Object.keys(RELAYS).forEach(function (n) { relay(r, n, RELAYS[n]); });
+    }, function (e) { if (r === run) finish('Something went wrong (' + e + ').' + VOICE, true); });
+  }
+  window.addEventListener('online', function () { if (run && !run.reached) start(); });
 
   $('go').addEventListener('click', start);
   $('show').addEventListener('click', function () { showCode(true); $('go').focus(); });
