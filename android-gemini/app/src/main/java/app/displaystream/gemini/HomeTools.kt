@@ -97,7 +97,7 @@ object HomeTools {
             .put("done", JSONArray(results.filter { it.second }.map { it.first }))
             .put("did_not_respond", JSONArray(results.filter { !it.second }.map { it.first }))
         if (plan.already.isNotEmpty()) out.put("already_that_way", JSONArray(plan.already))
-        if (plan.offline.isNotEmpty()) out.put("offline", JSONArray(plan.offline))
+        if (plan.offline.isNotEmpty()) out.put("offline_so_not_changed", JSONArray(plan.offline))
         if (plan.cannot.isNotEmpty()) out.put("cannot_do_that", JSONArray(plan.cannot))
         if (plan.unknown.isNotEmpty() || (plan.act.isEmpty() && plan.already.isEmpty() && plan.offline.isEmpty() && plan.cannot.isEmpty())) {
             out.put("not_found", JSONArray(plan.unknown)).put("available_devices", JSONArray(devices.map { "${it.name.trim()} (${roomOf(it)})" }))

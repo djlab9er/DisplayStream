@@ -43,6 +43,16 @@ class HomeOrdersTest {
         assertTrue("bedroom fan" in act(HomeOrder(everything = true, on = false)))
     }
 
+    @Test fun everythingOffMentionsOfflineLampsThatMayStillBeOn() {
+        // From the Dec 22 log: all online devices were off, but an offline lamp was last seen on.
+        val devices = listOf(light("Den Lamp", "Basement", on = false), light("Couch lamp", "Living Room", on = true, online = false),
+            light("lamp", "Basement", on = false, online = false))
+        val p = planOrder(HomeOrder(everything = true, on = false), devices)
+        assertTrue(p.act.isEmpty())
+        assertEquals(listOf("Den Lamp"), p.already)
+        assertEquals(listOf("Couch lamp"), p.offline)
+    }
+
     @Test fun dimmingARoomOnlyTouchesLightsThatAreOn() {
         assertEquals(listOf("Nightstand lamp"), act(HomeOrder(rooms = listOf("Bedroom"), pct = 20)))
     }

@@ -85,7 +85,10 @@ fun planOrder(o: HomeOrder, devices: List<HomeDevice>): HomeOrderPlan {
         group.filter { it.isOn == true }.let { if (it.isNotEmpty()) group = it }
     }
     val direct = named.distinctBy { it.id }
-    val offline = direct.filter { !it.online }.map { it.name.trim() }
+    // Offline devices of a room or the whole home count too, unless they were last seen the way the wearer wants them:
+    // otherwise "turn everything off" would sound complete while an unreachable lamp may still be on.
+    val groupOffline = grouped.filter { !it.online && (if (setting) able(it) else it.isOn != (o.on ?: true)) }
+    val offline = (direct.filter { !it.online } + groupOffline).distinctBy { it.id }.map { it.name.trim() }
     val online = direct.filter { it.online }
     val cannot = online.filter { !able(it) }.map { it.name.trim() }
     val all = (online.filter { able(it) } + group).distinctBy { it.id }
