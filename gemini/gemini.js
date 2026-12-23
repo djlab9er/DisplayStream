@@ -58,6 +58,22 @@
       .then(function (r) { clearTimeout(t); cb(r.ok); }, function () { clearTimeout(t); cb(false); });
   }
 
+  // Which sites can the glasses reach at all? Shown small under the message, once per start, to tell a blocked
+  // relay from glasses that refuse every other site. "no-cors" succeeds whenever the server answers.
+  function diagnose() {
+    var mine = run;
+    var sites = [['this site', 'probe.txt?d=' + Date.now()], ['google', 'https://www.google.com/generate_204'],
+      ['github', 'https://api.github.com/zen'], ['cdn', 'https://unpkg.com/'],
+      ['ntfy', 'https://ntfy.sh/v1/health'], ['peerjs', 'https://0.peerjs.com/']];
+    Promise.all(sites.map(function (x) {
+      var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+      var t = setTimeout(function () { if (ctl) ctl.abort(); }, 6000);
+      return fetch(x[1], { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+        .then(function () { clearTimeout(t); return x[0] + ' ok'; },
+              function (e) { clearTimeout(t); return x[0] + (e && e.name === 'AbortError' ? ' slow' : ' NO'); });
+    })).then(function (r) { if (mine === run && !answered) $('diag').textContent = 'Test: ' + r.join(', '); });
+  }
+
   // The glasses' network can take a few seconds to come up right after an app opens, so a failed
   // attempt is retried for about a minute before giving up. Says why, and that the voice route still works.
   function again(why) {
@@ -67,6 +83,7 @@
     tries++;
     var n = tries, mine = run;
     if (n === 1) setStatus('Connecting…');
+    if (n === 2) diagnose();
     if (more) retry = setTimeout(attempt, 3000);
     if (n > 1) probe(function (online) {
       if (answered || mine !== run || tries !== n) return;
@@ -78,7 +95,7 @@
 
   // Primary route: a plain HTTPS request to ntfy.sh (the phone app listens on the same topic).
   // If that fails, fall back to the PeerJS broker route below.
-  function start() { run++; tries = 0; answered = false; attempt(); }
+  function start() { run++; $('diag').textContent = ''; tries = 0; answered = false; attempt(); }
   window.addEventListener('online', function () { if (!answered) start(); });
 
   function attempt() {
@@ -91,9 +108,19 @@
     fetch('https://ntfy.sh/pggem-' + code.toLowerCase(), { method: 'POST', body: 'launch', signal: ctl ? ctl.signal : undefined })
       .then(function (r) {
         clearTimeout(t); done = true;
-        if (r.ok) setStatus('Sent. Gemini should appear in a few seconds.');
+        if (r.ok) sent();
         else { ntfyWhy = 'ntfy ' + r.status; go(); }
-      }, function (e) { clearTimeout(t); if (!done) { ntfyWhy = 'ntfy ' + ((e && e.name) === 'AbortError' ? 'timeout' : 'failed'); go(); } });
+      }, function (e) { clearTimeout(t); if (!done) { ntfyWhy = 'ntfy ' + ((e && e.name) === 'AbortError' ? 'timeout' : 'failed'); byLink(); } });
+  }
+  function sent() { answered = true; close(); $('diag').textContent = ''; setStatus('Sent. Gemini should appear in a few seconds.'); }
+
+  // Second way to reach ntfy: its "send by opening a link" address, asked for without reading the answer, in case
+  // the glasses refuse the normal request. Then PeerJS.
+  function byLink() {
+    var mine = run, ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 5000);
+    fetch('https://ntfy.sh/pggem-' + code.toLowerCase() + '/publish?message=launch', { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function () { clearTimeout(t); if (mine === run) sent(); }, function () { clearTimeout(t); if (mine === run) go(); });
   }
 
   function go() {
