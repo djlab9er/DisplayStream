@@ -914,15 +914,21 @@ object Glasses {
             say("Speech: listening (${speech.locale.value})")
 
             val said = MutableStateFlow("")
-            // If Google rejects one of the optional settings, try again without them.
-            for (bare in listOf(false, true)) {
+            val homeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            // If Google rejects one of the optional settings, try again with fewer.
+            for (fallback in 0..2) {
                 if (stop.isCompleted) return@coroutineScope null
-                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), bare, { say(it) }) { user, text -> if (!user) said.value = text }
+                val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), fallback, { say(it) },
+                    onText = { user, text -> if (!user) said.value = text },
+                    onCall = { name, args ->
+                        homeCalls.incrementAndGet()
+                        try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
+                    })
                 talk = t
                 t.open()
                 val r = withTimeoutOrNull(12_000) { t.ready.await() ?: "" } ?: "no answer from Google"
-                if (r.isEmpty()) { say("Live: connected to ${LiveTalk.MODEL}${if (bare) " (basic settings)" else ""}"); break }
-                say("Live: didn't start${if (bare) " (basic settings)" else ""}: $r")
+                if (r.isEmpty()) { say("Live: connected to ${LiveTalk.MODEL}${listOf("", " (no search)", " (talk only, no home control)")[fallback]}"); break }
+                say("Live: didn't start (try ${fallback + 1}): $r")
                 t.close(); talk = null
                 if (r.startsWith("network")) break
             }
@@ -970,7 +976,7 @@ object Glasses {
             jobs += launch {
                 var shown = ""
                 while (true) {
-                    val title = if (t.talking) "GEMINI" else "LISTENING…"
+                    val title = if (homeCalls.get() > 0) "ONE MOMENT…" else if (t.talking) "GEMINI" else "LISTENING…"
                     val you = partial.takeIf { it.isNotEmpty() && !echoPossible() } ?: heard
                     val key = title + "|" + you + "|" + said.value
                     if (key != shown) { shown = key; liveScreen(title, you, said.value) }
@@ -998,6 +1004,7 @@ object Glasses {
         } finally {
             talk?.close()
             jobs.forEach { it.cancel() }
+            HomeWake.release("Live ended")
             try { speech.stop(); s.removeSpeech() } catch (e: Exception) { say("Live: speech stop: ${e.message}") }
         }
     }
