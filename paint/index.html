@@ -38,16 +38,18 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   var $ = function (i) { return document.getElementById(i); };
 
   // ---- Feel. Tune these. ----
-  var TAP_PX = 10;        // a pinch that moves less than this is a tap...
+  var TAP_PX = 5;         // a pinch that moves less than this is a tap...
   var TAP_MS = 600;       // ...if it is also shorter than this (a pinch-and-twist for volume is longer)
   var HOOK_PX = 18;       // wobble this close to the end of a line is trimmed on release
   var HOOK_MS = 800;
   var SPEEDS = [0.4, 0.6, 0.8, 1], SPEED_NAMES = ['Slow', 'Normal', 'Fast', 'Fastest'];
   var SIZES = [5, 9, 16], SIZE_NAMES = ['Thin', 'Medium', 'Thick'];
   var COLORS = ['#3ef0ff', '#ff3ea5', '#ffa43b', '#9dff5c', '#9b5cff']; // same neon as the Gemini app (Retro.kt)
+  var EDGE = 34, FAR = 450;  // keep ink this far from the lens edge; how far past the lens a drawing may grow
+  var HUD_MS = 2500;
   var KEY = 'air-paint-1', MAX_STROKES = 400;
 
-  var S = { strokes: [], color: 0, size: 1, speed: 1, x: 300, y: 300 };
+  var S = { strokes: [], color: 0, size: 1, speed: 1, tidy: 1, x: 300, y: 300 };
   var redo = [], bin = null, moving = false, seenTips = 0;
   var ink = $('ink').getContext('2d'), live = $('live').getContext('2d');
 
@@ -60,10 +62,64 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
       if (COLORS[o.color]) S.color = o.color;
       if (SIZES[o.size]) S.size = o.size;
       if (SPEEDS[o.speed]) S.speed = o.speed;
-      if (isFinite(o.x) && isFinite(o.y)) { S.x = inside(o.x); S.y = inside(o.y); }
+      if (o.tidy === 0) S.tidy = 0;
+      if (S.strokes.length && isFinite(o.x) && isFinite(o.y)) { S.x = o.x; S.y = o.y; } // blank page: start in the middle
     } catch (e) {}
   }
-  function inside(v) { return Math.max(24, Math.min(576, v)); }
+
+  // ---- View: the drawing shrinks to fit, so nothing is lost past the edge of the lens ----
+  // Points are stored in drawing units; on screen = point * V.k + V.x / V.y.
+  var V = { k: 1, x: 0, y: 0 };
+  function target() {
+    var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    S.strokes.concat(cur ? [cur] : []).forEach(function (s) {
+      s.p.forEach(function (q) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); });
+    });
+    if (x0 > x1) return { k: 1, x: 0, y: 0 };
+    var room = 600 - 2 * EDGE, k = Math.min(1, room / Math.max(1, x1 - x0), room / Math.max(1, y1 - y0));
+    function slide(a, b) { var o = 300 - 300 * k; if (a * k + o < EDGE) o = EDGE - a * k; if (b * k + o > 600 - EDGE) o = 600 - EDGE - b * k; return o; }
+    return { k: k, x: slide(x0, x1), y: slide(y0, y1) };
+  }
+  function glide() { // returns true while still moving
+    var t = target(), d = Math.abs(t.k - V.k) * 600 + Math.abs(t.x - V.x) + Math.abs(t.y - V.y), a = d < 1 ? 1 : .3;
+    if (!d) return false;
+    V.k += (t.k - V.k) * a; V.x += (t.x - V.x) * a; V.y += (t.y - V.y) * a; redraw(); return a < 1;
+  }
+  function onLens(v, o) { return (Math.max(24, Math.min(576, v * V.k + o)) - o) / V.k; }
+  function far(v) { return Math.max(-FAR, Math.min(600 + FAR, v)); }
+
+  // ---- Steadying ----
+  // Averages each point with its neighbors on both sides. The tip itself is never touched, so it adds no delay.
+  function smooth(p) {
+    for (var n = 0; n < 3; n++) p = p.map(function (q, i) {
+      if (!i || i === p.length - 1) return q;
+      return [(p[i - 1][0] + 2 * q[0] + p[i + 1][0]) / 4, (p[i - 1][1] + 2 * q[1] + p[i + 1][1]) / 4, q[2]];
+    });
+    return p;
+  }
+  // Shape help: a nearly straight line becomes straight, a nearly round loop becomes a circle or oval.
+  function tidy(p) {
+    var a = p[0], b = p[p.length - 1], D = Math.hypot(b[0] - a[0], b[1] - a[1]), L = 0, off = 0, i;
+    for (i = 1; i < p.length; i++) L += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+    if (L < 60) return p;
+    if (L < D * 1.2) {
+      p.forEach(function (q) { off = Math.max(off, Math.abs((b[0] - a[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (b[1] - a[1])) / D); });
+      if (off > Math.max(8, D * .1)) return p;
+      var t = Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) * 180 / Math.PI; // near level or upright: snap to it
+      if (t < 8 || t > 172) return [a, [b[0], a[1]]];
+      if (Math.abs(t - 90) < 8) return [a, [a[0], b[1]]];
+      return [a, b];
+    }
+    var xs = p.map(function (q) { return q[0]; }), ys = p.map(function (q) { return q[1]; });
+    var x0 = Math.min.apply(0, xs), x1 = Math.max.apply(0, xs), y0 = Math.min.apply(0, ys), y1 = Math.max.apply(0, ys);
+    var rx = (x1 - x0) / 2, ry = (y1 - y0) / 2, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    if (Math.min(rx, ry) < 18 || D > .7 * Math.min(rx, ry) + 10 || L > 1.3 * Math.PI * (rx + ry)) return p;
+    for (i = 0; i < p.length; i++) { var u = Math.hypot((p[i][0] - cx) / rx, (p[i][1] - cy) / ry); if (u < .76 || u > 1.24) return p; }
+    if (Math.max(rx, ry) / Math.min(rx, ry) < 1.35) rx = ry = (rx + ry) / 2;
+    var s0 = Math.atan2((a[1] - cy) / ry, (a[0] - cx) / rx), out = [];
+    for (i = 0; i <= 48; i++) out.push([cx + rx * Math.cos(s0 + i * Math.PI / 24), cy + ry * Math.sin(s0 + i * Math.PI / 24)]);
+    return out;
+  }
 
   // ---- Drawing ----
   function trace(g, p) {
@@ -81,33 +137,42 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     g.globalAlpha = .55; g.strokeStyle = '#fff'; g.lineWidth = w * .3; g.stroke();
     g.globalAlpha = 1;
   }
-  function redraw() { ink.clearRect(0, 0, 600, 600); S.strokes.forEach(function (s) { paint(ink, s); }); }
+  function view(g) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 600, 600); g.setTransform(V.k, 0, 0, V.k, V.x, V.y); }
+  function redraw() { view(ink); S.strokes.forEach(function (s) { paint(ink, s); }); }
 
   var asked = false;
   function show() { if (!asked) { asked = true; requestAnimationFrame(frame); } }
   function frame() {
     asked = false;
-    live.clearRect(0, 0, 600, 600);
-    if (cur) paint(live, cur);
+    var more = glide();
+    view(live);
+    if (cur) paint(live, { c: cur.c, w: cur.w, p: smooth(cur.p) });
+    live.setTransform(1, 0, 0, 1, 0, 0);
+    if (more) show();
     if (menu) return;
     var c = COLORS[S.color], x = cur ? cur.p[cur.p.length - 1][0] : S.x, y = cur ? cur.p[cur.p.length - 1][1] : S.y;
+    x = x * V.k + V.x; y = y * V.k + V.y;
     live.strokeStyle = live.fillStyle = c; live.lineWidth = 3;
     live.beginPath();
     if (moving) { // crosshair: moves without ink
       live.moveTo(x - 16, y); live.lineTo(x - 5, y); live.moveTo(x + 5, y); live.lineTo(x + 16, y);
       live.moveTo(x, y - 16); live.lineTo(x, y - 5); live.moveTo(x, y + 5); live.lineTo(x, y + 16); live.stroke();
-    } else { live.arc(x, y, SIZES[S.size] / 2 + 5, 0, 7); if (cur) live.fill(); else live.stroke(); }
+    } else { live.arc(x, y, SIZES[S.size] * V.k / 2 + 5, 0, 7); if (cur) live.fill(); else live.stroke(); }
   }
 
-  var TIPS = ['Pinch, hold and move to paint', 'Quick pinch: move the brush\nwithout painting', 'Swipe ◀ ▶ color, ▲ undo, ▼ menu'], timer = 0;
+  var TIPS = ['Pinch, hold and move to paint', 'Quick pinch: move the brush\nwithout painting', 'Swipe ◀ ▶ color, ▲ undo, ▼ menu'], timer = 0, fade = 0;
   function say(t, ms) {
     clearTimeout(timer); $('tip').textContent = t || '';
-    if (t && ms) timer = setTimeout(function () { $('tip').textContent = ''; }, ms);
+    if (t) timer = setTimeout(function () { $('tip').textContent = ''; hud(); }, ms || 6000);
+    hud();
   }
   function hud() {
     var m = $('mode'); m.textContent = moving ? 'MOVE' : 'DRAW';
     m.style.color = m.style.borderColor = COLORS[S.color];
+    // The label sits over the drawing, so it only shows briefly. The brush shape shows the mode, its ring the color.
+    clearTimeout(fade);
     $('hud').className = (pin && pin.travel > TAP_PX) || menu ? 'dim' : '';
+    if (!$('tip').textContent) fade = setTimeout(function () { $('hud').className = 'dim'; }, HUD_MS);
     show();
   }
   function nextTip() { if (seenTips < TIPS.length - 1) say(TIPS[++seenTips]); else if (seenTips === TIPS.length - 1) { seenTips++; say(''); } }
@@ -117,7 +182,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   function down(e) {
     if (pin) return;
     lastPointer = performance.now();
-    pin = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, travel: 0, vx: S.x, vy: S.y, sx: S.x, sy: S.y };
+    pin = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, travel: 0, vx: S.x, vy: S.y, k: SPEEDS[S.speed] / target().k };
     try { document.body.setPointerCapture(e.pointerId); } catch (x) {}
   }
   function move(e) {
@@ -126,17 +191,13 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     if (!d) return;
     pin.x = e.clientX; pin.y = e.clientY; pin.travel += d;
     if (menu) return;
-    // Real position may run off the lens, so shapes keep their form instead of flattening at the edge.
-    var k = SPEEDS[S.speed];
-    pin.vx = Math.max(-300, Math.min(900, pin.vx + dx * k)); pin.vy = Math.max(-300, Math.min(900, pin.vy + dy * k));
-    // Light smoothing: steadier when slow, almost none when fast, so it adds little delay.
-    var gap = Math.hypot(pin.vx - pin.sx, pin.vy - pin.sy), a = Math.min(.95, .45 + gap / 40);
-    pin.sx += (pin.vx - pin.sx) * a; pin.sy += (pin.vy - pin.sy) * a;
+    // The scale is fixed for the whole pinch, so shapes keep their form while the view shrinks to fit.
+    pin.vx = far(pin.vx + dx * pin.k); pin.vy = far(pin.vy + dy * pin.k);
     if (pin.travel <= TAP_PX) return;
-    if (moving) { S.x = inside(pin.sx); S.y = inside(pin.sy); }
+    if (moving) { S.x = pin.vx = onLens(pin.vx, V.x); S.y = pin.vy = onLens(pin.vy, V.y); }
     else {
       if (!cur) cur = { c: S.color, w: S.size, p: [[S.x, S.y, pin.t]] };
-      cur.p.push([pin.sx, pin.sy, e.timeStamp]);
+      cur.p.push([pin.vx, pin.vy, e.timeStamp]);
     }
     hud();
   }
@@ -145,8 +206,9 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     var p = pin, tap = ok && p.travel <= TAP_PX && e.timeStamp - p.t <= TAP_MS;
     pin = null; lastPointer = performance.now();
     if (cur) {
-      var s = trim(cur, ok ? e.timeStamp : 0), end = s.p[s.p.length - 1];
-      cur = null; S.x = inside(end[0]); S.y = inside(end[1]);
+      var s = trim(cur, ok ? e.timeStamp : 0); s.p = smooth(s.p); if (S.tidy) s.p = tidy(s.p);
+      var end = s.p[s.p.length - 1];
+      cur = null; S.x = end[0]; S.y = end[1];
       s.p = s.p.map(function (q) { return [Math.round(q[0] * 10) / 10, Math.round(q[1] * 10) / 10]; });
       S.strokes.push(s); if (S.strokes.length > MAX_STROKES) { S.strokes.shift(); redraw(); } else paint(ink, s);
       redo = []; bin = null; save();
@@ -160,8 +222,8 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     var p = s.p, n = p.length - 1, e = p[n], i = n, len = 0, j;
     if (!now) return s;
     for (j = 1; j <= n; j++) len += Math.hypot(p[j][0] - p[j - 1][0], p[j][1] - p[j - 1][1]);
-    if (len < 100) return s;
-    while (i > 1 && now - p[i - 1][2] < HOOK_MS && Math.hypot(p[i - 1][0] - e[0], p[i - 1][1] - e[1]) <= HOOK_PX) i--;
+    if (len * V.k < 100) return s;
+    while (i > 1 && now - p[i - 1][2] < HOOK_MS && Math.hypot(p[i - 1][0] - e[0], p[i - 1][1] - e[1]) * V.k <= HOOK_PX) i--;
     if (i === n) return s;
     j = i; while (j > 0 && Math.hypot(p[j][0] - p[i][0], p[j][1] - p[i][1]) < 25) j--;
     var ax = p[i][0] - p[j][0], ay = p[i][1] - p[j][1], bx = e[0] - p[i][0], by = e[1] - p[i][1];
@@ -216,11 +278,12 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   var menu = null, sel = 0, sure = false;
   function items() {
     var m = [['Keep painting', close], ['Brush: ' + SIZE_NAMES[S.size], function () { S.size = (S.size + 1) % SIZES.length; }],
-      ['Speed: ' + SPEED_NAMES[S.speed], function () { S.speed = (S.speed + 1) % SPEEDS.length; }]];
+      ['Speed: ' + SPEED_NAMES[S.speed], function () { S.speed = (S.speed + 1) % SPEEDS.length; }],
+      ['Shape help: ' + (S.tidy ? 'On' : 'Off'), function () { S.tidy = S.tidy ? 0 : 1; }]];
     if (redo.length) m.push(['Redo', function () { S.strokes.push(redo.pop()); redraw(); if (!redo.length) sel = 0; }]);
     if (S.strokes.length) m.push([sure ? 'Pinch again to clear' : 'Clear', function () {
       if (!sure) { sure = true; return; }
-      bin = S.strokes; S.strokes = []; redo = []; redraw(); close(); say('Cleared. Swipe ▲ to undo', 3000);
+      bin = S.strokes; S.strokes = []; redo = []; S.x = S.y = 300; redraw(); close(); say('Cleared. Swipe ▲ to undo', 3000);
     }]);
     return m;
   }
