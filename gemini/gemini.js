@@ -1,9 +1,11 @@
 /*
- * Launcher for the Gemini Glasses phone app. Opening this app on the glasses sends a "start" ping
- * through PeerJS's public broker (the same one Cast uses) to the phone, which then connects to the
- * glasses and shows its Ask screen. The code is made once here and typed into the phone app once.
+ * Launcher for the Gemini Glasses phone app. Opening this app on the glasses calls the phone
+ * through PeerJS's public broker (the same one Cast uses). The phone app takes the incoming call as "start",
+ * connects to the glasses and shows its Ask screen. The code is made once here and typed into the phone app once.
  */
 (function () {
+  // The call only has to ring, never connect, so don't look up this device's public address for it.
+  (window.PG_CONFIG = window.PG_CONFIG || {}).ICE_SERVERS = [];
   var ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   var KEY = 'pgem.code';
   var $ = function (id) { return document.getElementById(id); };
@@ -46,8 +48,6 @@
     showCode(true);
     close();
   }
-  // What went wrong last time on the first route (ntfy), for the message below.
-  var ntfyWhy = '';
   var run = 0; // changes on every start(), so a late probe never writes over a newer status
 
   // Is it the glasses' internet, or only the relays? Fetch a tiny file from this app's own site.
@@ -64,7 +64,7 @@
     var mine = run;
     var sites = [['this site', 'probe.txt?d=' + Date.now()], ['google', 'https://www.google.com/generate_204'],
       ['github', 'https://api.github.com/zen'], ['cdn', 'https://unpkg.com/'],
-      ['ntfy', 'https://ntfy.sh/v1/health'], ['peerjs', 'https://0.peerjs.com/']];
+      ['peerjs', 'https://0.peerjs.com/']];
     Promise.all(sites.map(function (x) {
       var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
       var t = setTimeout(function () { if (ctl) ctl.abort(); }, 6000);
@@ -87,69 +87,57 @@
     if (more) retry = setTimeout(attempt, 3000);
     if (n > 1) probe(function (online) {
       if (answered || mine !== run || tries !== n) return;
-      setStatus((online ? "Can't reach the launch service (" + (ntfyWhy || 'ntfy ?') + ', ' + why + ').'
+      setStatus((online ? "Can't reach the launch service (" + why + ').'
                         : 'The glasses have no internet right now.') +
         ' Say "Hey Meta, start Gemini" instead.' + (more ? ' Still trying (' + n + ')…' : ' Or tap Start Gemini to try again.'));
     });
   }
 
-  // Primary route: a plain HTTPS request to ntfy.sh (the phone app listens on the same topic).
-  // If that fails, fall back to the PeerJS broker route below.
-  function start() { run++; $('diag').textContent = ''; tries = 0; answered = false; attempt(); }
+  function start() { run++; $('diag').textContent = ''; tries = 0; missing = 0; answered = false; attempt(); }
   window.addEventListener('online', function () { if (!answered) start(); });
+
+  // ntfy.sh used to be the first route, but since December 2026 it refuses messages sent from web pages.
+  // The broker only passes on genuine PeerJS connection offers (anything else gets us disconnected), so this
+  // makes a normal connect() call. It reports "peer-unavailable" at once when the phone isn't listening.
+  var missing = 0;
+  function sent() { answered = true; close(); $('diag').textContent = ''; setStatus('Your phone got it. Gemini should appear in a few seconds.'); }
 
   function attempt() {
     close();
     showCode(firstVisit);
-    if (!tries) setStatus('Contacting your phone…');
-    var done = false;
-    var ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 6000);
-    fetch('https://ntfy.sh/pggem-' + code.toLowerCase(), { method: 'POST', body: 'launch', signal: ctl ? ctl.signal : undefined })
-      .then(function (r) {
-        clearTimeout(t); done = true;
-        if (r.ok) sent();
-        else { ntfyWhy = 'ntfy ' + r.status; go(); }
-      }, function (e) { clearTimeout(t); if (!done) { ntfyWhy = 'ntfy ' + ((e && e.name) === 'AbortError' ? 'timeout' : 'failed'); byLink(); } });
-  }
-  function sent() { answered = true; close(); $('diag').textContent = ''; setStatus('Sent. Gemini should appear in a few seconds.'); }
-
-  // Second way to reach ntfy: its "send by opening a link" address, asked for without reading the answer, in case
-  // the glasses refuse the normal request. Then PeerJS.
-  function byLink() {
-    var mine = run, ctl = (typeof AbortController === 'function') ? new AbortController() : null;
-    var t = setTimeout(function () { if (ctl) ctl.abort(); }, 5000);
-    fetch('https://ntfy.sh/pggem-' + code.toLowerCase() + '/publish?message=launch', { mode: 'no-cors', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
-      .then(function () { clearTimeout(t); if (mine === run) sent(); }, function () { clearTimeout(t); if (mine === run) go(); });
-  }
-
-  function go() {
-    close();
-    if (!tries) setStatus('Contacting your phone…');
-    // Same PeerJS loader and broker connection the Cast app uses on the glasses.
+    if (!tries && !missing) setStatus('Contacting your phone…');
     window.pgPeerReady.then(function () {
       if (answered) return;
-      var me;
+      var me, conn;
       try { me = peer = window.pgMakePeer('pgglaunch-' + makeCode()); }
       catch (e) { again('start'); return; }
+      timer = setTimeout(function () { if (me === peer) again('timeout'); }, 10000);
       me.on('open', function () {
         if (me !== peer) return;
-        me.socket.on('message', function (m) {
-          if (me !== peer || !m) return;
-          if (m.type === 'ANSWER') {
-            answered = true;
-            setStatus('Starting Gemini… it will appear in a moment.');
-            close();
-          } else if (m.type === 'EXPIRE') {
-            noPhone('Phone is not listening.');
-          }
-        });
-        me.socket.send({ type: 'OFFER', dst: 'pggem-' + code,
-          payload: { type: 'launch', connectionId: 'launch' } });
-        timer = setTimeout(function () { if (!answered) noPhone('Phone did not answer.'); }, 8000);
+        conn = me.connect('pggem-' + code, { reliable: true });
+        if (!conn) { again('connect'); return; }
+        check();
       });
-      me.on('error', function (e) { if (me === peer) again((e && e.type) || 'error'); });
-      me.on('disconnected', function () { if (me === peer && !answered && !timer) again('offline'); });
+      // Once the offer is out, two quiet seconds mean the broker handed it to the phone.
+      function check() {
+        if (me !== peer) return;
+        var pc = conn.peerConnection;
+        clearTimeout(timer);
+        if (pc && pc.localDescription) timer = setTimeout(function () { if (me === peer && !me.disconnected) sent(); }, 2000);
+        else if ((check.n = (check.n || 0) + 1) > 40) again('offer');
+        else timer = setTimeout(check, 200);
+      }
+      me.on('error', function (e) {
+        if (me !== peer) return;
+        var type = (e && e.type) || 'error';
+        if (type !== 'peer-unavailable') { again(type); return; }
+        // The phone reconnects to the broker within a few seconds of losing it, so give it a little time.
+        if (++missing > 4) { noPhone('Your phone isn\'t listening. Open the Gemini Glasses app on it, or say "Hey Meta, start Gemini".'); return; }
+        close();
+        setStatus('Looking for your phone…');
+        retry = setTimeout(attempt, 3000);
+      });
+      me.on('disconnected', function () { if (me === peer) again('offline'); });
     }, function () { again('library'); });
   }
 
