@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launcher connection test</title>
+<style>
+body{background:#000;color:#fff;font:18px/1.5 system-ui,sans-serif;margin:0;padding:20px;max-width:600px}
+h1{font-size:24px;margin:0 0 4px} p{color:#bbb;margin:0 0 14px}
+pre{white-space:pre-wrap;word-break:break-word;font:15px/1.6 monospace;margin:0 0 18px}
+button{font:600 18px system-ui;padding:12px 20px;margin:0 10px 10px 0;border-radius:14px;border:2px solid #6cf;background:#123;color:#fff}
+</style>
+</head>
+<body>
+<h1>Launcher connection test</h1>
+<p id="state">Testing… about 20 seconds.</p>
+<pre id="out"></pre>
+<button id="copy">Copy results</button><button id="again">Run again</button>
+<script>
+/* Finds out which ways of sending a message work on this connection. Uses random throwaway names only:
+   no launcher code, no personal data, and it never starts Gemini. */
+(function () {
+  var $ = function (i) { return document.getElementById(i); };
+  function rnd() { return Math.random().toString(36).slice(2, 12); }
+  function secs(t) { return ((performance.now() - t) / 1000).toFixed(1) + 's'; }
+
+  function http(url) {
+    return new Promise(function (ok) {
+      var t = performance.now(), c = new AbortController(), k = setTimeout(function () { c.abort(); }, 8000);
+      fetch(url, { cache: 'no-store', signal: c.signal }).then(function (r) { clearTimeout(k); ok('HTTP ' + r.status + ' in ' + secs(t)); },
+        function (e) { clearTimeout(k); ok('FAILED ' + (e && e.name) + ' in ' + secs(t)); });
+    });
+  }
+
+  // Opens a socket and tells the story: opened? what came back? how did it end?
+  function socket(url, proto, onOpen, good, hold) {
+    return new Promise(function (ok) {
+      var t = performance.now(), log = [], w, over = false;
+      function end(x) { if (over) return; over = true; clearTimeout(k); if (x) log.push(x); try { w && w.close(); } catch (e) {} ok(log.join(', ')); }
+      var k = setTimeout(function () { end('still open/quiet after ' + secs(t)); }, hold);
+      try { w = proto ? new WebSocket(url, proto) : new WebSocket(url); } catch (e) { end('FAILED ' + e.name); return; }
+      w.binaryType = 'arraybuffer';
+      w.onopen = function () { log.push('opened ' + secs(t)); if (onOpen) onOpen(w); };
+      w.onmessage = function (m) {
+        var r = good(m.data, w);
+        if (r) { log.push(r + ' ' + secs(t)); if (/^OK/.test(r)) end(); }
+      };
+      w.onclose = function (e) { end('CLOSED by server/network ' + secs(t) + ' code ' + e.code + (e.reason ? ' "' + e.reason + '"' : '')); };
+    });
+  }
+  function peerUrl(v) { return 'wss://0.peerjs.com/peerjs?key=peerjs&id=tst-' + rnd() + '&token=' + rnd() + (v ? '&version=' + v : ''); }
+  function type(d) { try { return JSON.parse(d).type; } catch (e) { return '?'; } }
+
+  function peerIdle() { return socket(peerUrl('1.5.4'), null, null, function (d) { return 'got ' + type(d); }, 4000); }
+  function peerOffer() {
+    return socket(peerUrl('1.5.4'), null, null, function (d, w) {
+      if (type(d) === 'OPEN') {
+        var pc = new RTCPeerConnection(); pc.createDataChannel('x');
+        pc.createOffer().then(function (o) {
+          var id = 'dc_' + rnd();
+          w.send(JSON.stringify({ type: 'OFFER', dst: 'tst-nobody' + rnd(), payload: { sdp: { type: o.type, sdp: o.sdp }, type: 'data', connectionId: id, label: id, reliable: true, serialization: 'binary' } }));
+          pc.close();
+        });
+        return 'got OPEN';
+      }
+      return type(d) === 'EXPIRE' ? 'OK offer accepted' : 'got ' + type(d);
+    }, 8000);
+  }
+  // MQTT brokers: public message services made for exactly this. Only says hello, sends no message.
+  function mqtt(url) {
+    return socket(url, 'mqtt', function (w) {
+      var id = 'tst' + rnd(), b = [0x10, 12 + id.length, 0, 4, 77, 81, 84, 84, 4, 2, 0, 30, 0, id.length];
+      for (var i = 0; i < id.length; i++) b.push(id.charCodeAt(i));
+      w.send(new Uint8Array(b));
+    }, function (d) { var a = new Uint8Array(d); return a[0] === 0x20 ? (a[3] === 0 ? 'OK hello accepted' : 'refused ' + a[3]) : 'got ?'; }, 8000);
+  }
+
+  var tests = [
+    ['peerjs web', function () { return http('https://0.peerjs.com/peerjs/id'); }],
+    ['peerjs socket', peerIdle],
+    ['peerjs offer', peerOffer],
+    ['mqtt emqx', function () { return mqtt('wss://broker.emqx.io:8084/mqtt'); }],
+    ['mqtt hivemq', function () { return mqtt('wss://broker.hivemq.com:8884/mqtt'); }],
+    ['mqtt mosquitto', function () { return mqtt('wss://test.mosquitto.org:8081/mqtt'); }],
+    ['ntfy listen', function () { return socket('wss://ntfy.sh/tst' + rnd() + '/ws', null, null, function (d) { return 'OK listening'; }, 8000); }]
+  ];
+  var busy = false;
+  function run() {
+    if (busy) return; busy = true;
+    $('state').textContent = 'Testing… about 20 seconds.';
+    var lines = ['time: ' + new Date().toLocaleTimeString(), 'device: ' + (/Android/.test(navigator.userAgent) ? 'Android' : 'other') + ' ' + ((/Chrome\/\d+/.exec(navigator.userAgent) || [''])[0]) + ', ' + innerWidth + 'x' + innerHeight,
+      'calls supported: ' + (typeof RTCPeerConnection === 'function' ? 'yes' : 'NO')];
+    var show = function () { $('out').textContent = lines.join('\n'); }; show();
+    tests.reduce(function (p, x) {
+      return p.then(function () { return Promise.resolve().then(x[1]).catch(function (e) { return 'ERROR ' + e; }); })
+        .then(function (r) { lines.push(x[0] + ': ' + r); show(); });
+    }, Promise.resolve()).then(function () { busy = false; $('state').textContent = 'Done. Copy the results or take a screenshot.'; });
+  }
+  $('again').onclick = run;
+  $('copy').onclick = function () {
+    var b = this, t = $('out').textContent;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { b.textContent = 'Copied'; }, function () { b.textContent = 'Take a screenshot instead'; });
+  };
+  run();
+})();
+</script>
+</body>
+</html>
