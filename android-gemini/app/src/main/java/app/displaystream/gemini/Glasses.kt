@@ -1211,7 +1211,24 @@ object Glasses {
             is ByteBuffer -> { val b = data.duplicate().apply { rewind() }; ByteArray(b.remaining()).also { b.get(it) } }
             else -> return null
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { upright(it, bytes) }
+    }
+
+    /** Decoding ignores the photo's rotation tag, so without this Gemini gets to see some photos sideways. */
+    private fun upright(b: Bitmap, bytes: ByteArray): Bitmap = try {
+        val tag = android.media.ExifInterface(bytes.inputStream())
+            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_UNDEFINED)
+        val turn = when (tag) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        say("Photo: ${b.width}x${b.height}, rotation tag $tag${if (turn != 0f) ", turned ${turn.toInt()}°" else ""}")
+        if (turn == 0f) b
+        else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(turn) }, true)
+    } catch (e: Exception) {
+        say("Photo: rotation unknown (${e.message})"); b
     }
 
     /** The older path: a camera stream (with the glasses mic for voice) and, if needed, an in-stream photo. */
