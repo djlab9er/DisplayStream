@@ -13,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -53,7 +55,7 @@ class LiveTalk(
     private val log: (String) -> Unit,
     /** (from the wearer?, text so far). Called on a background thread. */
     private val onText: (Boolean, String) -> Unit,
-    /** Runs a home control call: (function, arguments) -> (is it an error?, result). */
+    /** Runs a function Gemini called (home control or look): (function, arguments) -> (is it an error?, result). */
     private val onCall: suspend (String, JSONObject) -> Pair<Boolean, JSONObject>,
 ) {
     /** Completes with null once the conversation is open, or with what went wrong. */
@@ -62,7 +64,12 @@ class LiveTalk(
     val ended = CompletableDeferred<String>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val voice = Channel<ByteArray>(Channel.UNLIMITED)
+    /** Pieces of voice with the [epoch] they belong to. */
+    private val voice = Channel<Pair<Int, ByteArray>>(Channel.UNLIMITED)
+    /** Goes up whenever the voice so far must not be played any more. */
+    @Volatile private var epoch = 0
+    /** While true nothing is played; new voice waits. */
+    @Volatile private var held = false
     private var ws: WebSocket? = null
     @Volatile private var closing = false
     @Volatile private var talkingUntil = 0L
@@ -112,7 +119,10 @@ class LiveTalk(
         track.play()
         scope.launch {
             var voiced = 0
-            for (chunk in voice) {
+            for (piece in voice) {
+                val (made, chunk) = piece
+                while (held) delay(30)
+                if (made != epoch) continue // dropped while it waited
                 // The stream also carries silence, so judge by loudness whether Gemini is really talking.
                 if (rmsOf(chunk) > 60) {
                     val now = System.currentTimeMillis()
@@ -149,6 +159,7 @@ class LiveTalk(
         put("system_instruction", INSTRUCTIONS)
         if (fallback < 2) put("tools", JSONArray().apply {
             HomeTools.declarations().forEach { put(it) }
+            put(LOOK_DECLARATION)
             if (fallback == 0) put(JSONObject().put("type", "google_search"))
         })
         if (fallback == 0) {
@@ -172,9 +183,49 @@ class LiveTalk(
     /** Stop talking right now. */
     fun hush() {
         skipUntil = System.currentTimeMillis() + 1500
+        dropVoice()
+        try { track.pause(); track.flush(); if (!held) track.play() } catch (x: IllegalStateException) {}
+    }
+
+    private fun dropVoice() {
+        epoch++
         while (voice.tryReceive().isSuccess) { /* drop what was queued */ }
         talkingUntil = 0L
-        try { track.pause(); track.flush(); track.play() } catch (x: IllegalStateException) {}
+    }
+
+    /**
+     * No sound to the glasses until [release]: sound during a photo transfer has made them drop their link.
+     * Lets a sentence finish first, but not for long.
+     */
+    suspend fun hold() {
+        withTimeoutOrNull(2500) { while (talking) delay(50) }
+        held = true
+        dropVoice()
+        try { track.pause(); track.flush() } catch (x: IllegalStateException) {}
+    }
+
+    fun release() {
+        held = false
+        if (!closing) try { track.play() } catch (x: IllegalStateException) {}
+    }
+
+    /** Completed with Google's message if it refuses the picture just sent. */
+    @Volatile private var pictureRefused: CompletableDeferred<String>? = null
+
+    /**
+     * Puts a photo into the conversation as a video frame, which by itself doesn't start an answer; the function result
+     * that follows does. Returns false if Google refuses it, so the caller can describe the photo in words instead.
+     */
+    suspend fun showPicture(jpeg: ByteArray): Boolean {
+        val refused = CompletableDeferred<String>()
+        pictureRefused = refused
+        dropVoice() // anything said before the picture ("let me look") is out of date now
+        val sent = ws?.send(JSONObject().put("event_type", "input.video.append").put("mime_type", "image/jpeg")
+            .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)).toString()) ?: false
+        val why = if (!sent) "couldn't be sent" else withTimeoutOrNull(700) { refused.await() }
+        pictureRefused = null
+        if (why != null) log("Live: Google didn't take the picture: $why")
+        return why == null
     }
 
     // Transcripts: who is speaking, and their words so far, by transcript id.
@@ -189,7 +240,7 @@ class LiveTalk(
             "output.audio.append" -> {
                 ready.complete(null)
                 val d = e.optString("data")
-                if (d.isNotEmpty() && !closing && System.currentTimeMillis() >= skipUntil) voice.trySend(Base64.decode(d, Base64.DEFAULT))
+                if (d.isNotEmpty() && !closing && System.currentTimeMillis() >= skipUntil) voice.trySend(epoch to Base64.decode(d, Base64.DEFAULT))
             }
             "output.audio.start" -> skipUntil = 0L
             "output.interrupted" -> hush()
@@ -203,7 +254,11 @@ class LiveTalk(
             }
             "output.transcript.stop" -> { fromUser.remove(id); words.remove(id) }
             "function_call" -> call(e)
-            "error" -> finish("Google: " + (e.optJSONObject("error")?.optString("message") ?: raw).take(200))
+            "error" -> {
+                val msg = (e.optJSONObject("error")?.optString("message") ?: raw).take(200)
+                // A refused picture needn't end the conversation (if it does, the socket closes and that is noticed).
+                if (pictureRefused?.complete(msg) != true) finish("Google: $msg")
+            }
             "interaction.completed", "interaction.cancelled", "interaction.requires_reconnection" -> finish(type)
             "interaction.status_update" -> {
                 val st = e.optString("status")
@@ -232,6 +287,7 @@ class LiveTalk(
     fun close() {
         if (closing) return
         closing = true
+        held = false
         ws?.let { it.send("{\"event_type\":\"interaction.complete\"}"); it.close(1000, null) }
         ws = null
         finish("closed")
@@ -252,7 +308,17 @@ class LiveTalk(
                 "You can switch, dim and colour the wearer's lights and smart plugs with your functions. Do it only when they clearly ask, " +
                 "do it right away without asking for confirmation, and don't say it's done before the result arrives. Then confirm in a " +
                 "few words, and say so if something didn't respond or is offline. If a name isn't found, pick the obvious match from " +
-                "the available devices or ask. You can't see anything; say so if asked."
+                "the available devices or ask. " +
+                "You can't see by yourself, but your look function takes one photo through the glasses' camera. Call it when the wearer asks " +
+                "about something in front of them, like 'what am I looking at', 'what does this say' or 'which of these should I pick'. " +
+                "Call it right away without saying anything first, then answer their question from the newest picture. " +
+                "A picture is one moment: look again if they ask about something new, but use the picture you have for more questions about the same thing. " +
+                "Never guess what they see without a picture, and say so briefly if the photo didn't work."
+        const val LOOK = "look"
+        private val LOOK_DECLARATION = JSONObject().put("type", "function").put("name", LOOK)
+            .put("description", "Takes one photo of what the wearer is looking at right now and shows it to you. It takes a few seconds and " +
+                "turns on the camera light, so only call it when their question is about something they can see.")
+            .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()))
         private val http = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
