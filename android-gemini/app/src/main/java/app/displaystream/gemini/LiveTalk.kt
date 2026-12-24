@@ -187,7 +187,8 @@ class LiveTalk(
         try { track.pause(); track.flush(); if (!held) track.play() } catch (x: IllegalStateException) {}
     }
 
-    private fun dropVoice() {
+    /** Forget voice that hasn't been played yet. */
+    fun dropVoice() {
         epoch++
         while (voice.tryReceive().isSuccess) { /* drop what was queued */ }
         talkingUntil = 0L
@@ -207,25 +208,6 @@ class LiveTalk(
     fun release() {
         held = false
         if (!closing) try { track.play() } catch (x: IllegalStateException) {}
-    }
-
-    /** Completed with Google's message if it refuses the picture just sent. */
-    @Volatile private var pictureRefused: CompletableDeferred<String>? = null
-
-    /**
-     * Puts a photo into the conversation as a video frame, which by itself doesn't start an answer; the function result
-     * that follows does. Returns false if Google refuses it, so the caller can describe the photo in words instead.
-     */
-    suspend fun showPicture(jpeg: ByteArray): Boolean {
-        val refused = CompletableDeferred<String>()
-        pictureRefused = refused
-        dropVoice() // anything said before the picture ("let me look") is out of date now
-        val sent = ws?.send(JSONObject().put("event_type", "input.video.append").put("mime_type", "image/jpeg")
-            .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)).toString()) ?: false
-        val why = if (!sent) "couldn't be sent" else withTimeoutOrNull(700) { refused.await() }
-        pictureRefused = null
-        if (why != null) log("Live: Google didn't take the picture: $why")
-        return why == null
     }
 
     // Transcripts: who is speaking, and their words so far, by transcript id.
@@ -254,11 +236,7 @@ class LiveTalk(
             }
             "output.transcript.stop" -> { fromUser.remove(id); words.remove(id) }
             "function_call" -> call(e)
-            "error" -> {
-                val msg = (e.optJSONObject("error")?.optString("message") ?: raw).take(200)
-                // A refused picture needn't end the conversation (if it does, the socket closes and that is noticed).
-                if (pictureRefused?.complete(msg) != true) finish("Google: $msg")
-            }
+            "error" -> finish("Google: " + (e.optJSONObject("error")?.optString("message") ?: raw).take(200))
             "interaction.completed", "interaction.cancelled", "interaction.requires_reconnection" -> finish(type)
             "interaction.status_update" -> {
                 val st = e.optString("status")
@@ -309,16 +287,22 @@ class LiveTalk(
                 "do it right away without asking for confirmation, and don't say it's done before the result arrives. Then confirm in a " +
                 "few words, and say so if something didn't respond or is offline. If a name isn't found, pick the obvious match from " +
                 "the available devices or ask. " +
-                "You can't see by yourself, but your look function takes one photo through the glasses' camera. Call it when the wearer asks " +
-                "about something in front of them, like 'what am I looking at', 'what does this say' or 'which of these should I pick'. " +
-                "Call it right away without saying anything first, then answer their question from the newest picture. " +
-                "A picture is one moment: look again if they ask about something new, but use the picture you have for more questions about the same thing. " +
-                "Never guess what they see without a picture, and say so briefly if the photo didn't work."
+                "You can't see by yourself, but your look function takes a photo through the glasses' camera and tells you what the answer is. " +
+                "Call it whenever the wearer asks about something in front of them, like 'what am I looking at', 'what does this say' or " +
+                "'which of these should I pick'. Call it right away without saying anything first, and pass their question on in full. " +
+                "Then tell them the answer in your own words. For more questions about the same thing, call it with new_photo false. " +
+                "Never guess what they see, and say so briefly if the photo didn't work."
         const val LOOK = "look"
+        /** Pictures sent into the conversation itself (input.video.append) were ignored by gemini-live-1, so a photo is looked at separately. */
         private val LOOK_DECLARATION = JSONObject().put("type", "function").put("name", LOOK)
-            .put("description", "Takes one photo of what the wearer is looking at right now and shows it to you. It takes a few seconds and " +
-                "turns on the camera light, so only call it when their question is about something they can see.")
-            .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()))
+            .put("description", "Answers a question about what the wearer sees, from a photo taken now or from the last photo. A new photo takes " +
+                "a few seconds and turns on the camera light, so only call this when their question is about something they can see.")
+            .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()
+                .put("question", JSONObject().put("type", "string")
+                    .put("description", "The wearer's full question, with anything from the conversation needed to understand it"))
+                .put("new_photo", JSONObject().put("type", "boolean")
+                    .put("description", "true = take a new photo (default). false = another question about the same thing as the last photo")))
+                .put("required", JSONArray().put("question")))
         private val http = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)

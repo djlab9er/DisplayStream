@@ -100,6 +100,31 @@ object Gemini {
         throw last ?: IllegalStateException("Gemini gave no answer")
     }
 
+    /** Answers a question about a photo in a few plain sentences (used by Live, which can't see by itself). */
+    suspend fun see(key: String, jpeg: ByteArray, model: String, question: String, note: (String) -> Unit = {}): String = withContext(Dispatchers.IO) {
+        val m = model.ifBlank { DEFAULT_MODEL }
+        val prompt = "This photo was just taken by the smart glasses someone is wearing, so it shows what they are looking at. " +
+            "Answer their question from the photo in one to three short sentences, naming things as specifically as you can. " +
+            "If it is about text, read the text out. Then add one sentence with other visible details that could matter for a follow-up. " +
+            "If the photo doesn't show the answer, say what it does show. Plain text, no formatting.\nQuestion: " + question
+        val parts = JSONArray().put(JSONObject().put("text", prompt)).put(JSONObject().put("inline_data",
+            JSONObject().put("mime_type", "image/jpeg").put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))))
+        var last: Exception? = null
+        for ((name, thinking) in listOf(m to true, m to false, FALLBACK to false)) {
+            val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            if (thinking) body.put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW")))
+            try {
+                val text = texts(post(key, name, body)).joinToString(" ").trim()
+                if (text.isNotEmpty()) return@withContext text
+                last = IllegalStateException("Gemini gave no answer")
+            } catch (e: ModelRejected) {
+                last = e
+                note("${e.message}")
+            }
+        }
+        throw last ?: IllegalStateException("Gemini gave no answer")
+    }
+
     private fun call(key: String, image: String, audio: String?, model: String, mode: Mode, prev: Answer?, x: Extras): Answer {
         val prompt = buildString {
             when (mode) {
@@ -126,6 +151,20 @@ object Gemini {
             .put("generationConfig", config)
         if (x.grounded) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
 
+        val text = texts(post(key, model, body)).lastOrNull() ?: "{}"
+        val j = JSONObject(text)
+        val arr = j.getJSONArray("bullets")
+        val pics = j.optJSONArray("pictures")
+        return Answer(
+            j.getString("headline"),
+            (0 until arr.length()).map { arr.getString(it) },
+            j.optString("spokenSummary", j.getString("headline")),
+            if (pics == null) emptyList() else (0 until pics.length()).map { pics.getString(it) }.filter { it.isNotBlank() },
+        )
+    }
+
+    /** Sends one request and returns Google's answer. A 400 or 404 means the model or an option was refused. */
+    private fun post(key: String, model: String, body: JSONObject): JSONObject {
         val req = Request.Builder()
             .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             .header("x-goog-api-key", key)
@@ -138,22 +177,14 @@ object Gemini {
                 if (r.code == 400 || r.code == 404) throw ModelRejected("Gemini ${r.code} ($model): ${msg.take(160)}")
                 error("Gemini ${r.code}: $msg")
             }
-            val ps = JSONObject(txt).getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts")
-            var text = "{}"
-            for (i in 0 until ps.length()) {
-                val o = ps.getJSONObject(i)
-                if (!o.optBoolean("thought", false) && o.has("text")) text = o.getString("text")
-            }
-            val j = JSONObject(text)
-            val arr = j.getJSONArray("bullets")
-            val pics = j.optJSONArray("pictures")
-            Answer(
-                j.getString("headline"),
-                (0 until arr.length()).map { arr.getString(it) },
-                j.optString("spokenSummary", j.getString("headline")),
-                if (pics == null) emptyList() else (0 until pics.length()).map { pics.getString(it) }.filter { it.isNotBlank() },
-            )
+            JSONObject(txt)
         }
+    }
+
+    /** The text parts of an answer, without the model's thinking. */
+    private fun texts(answer: JSONObject): List<String> {
+        val ps = answer.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+        return (0 until ps.length()).map { ps.getJSONObject(it) }
+            .filter { !it.optBoolean("thought", false) && it.has("text") }.map { it.getString("text") }
     }
 }
