@@ -33,6 +33,7 @@ class LaunchListener(
     private val seen = LinkedHashSet<String>()
     private var stopped = false
     private var wasReady: Boolean? = null
+    private var gap: ScheduledFuture<*>? = null
 
     fun start() = run { links.forEach { it.open() } }
 
@@ -50,13 +51,16 @@ class LaunchListener(
     private fun later(sec: Long, job: () -> Unit): ScheduledFuture<*> =
         worker.schedule({ if (!stopped) job() }, sec, TimeUnit.SECONDS)
 
-    /** Logs only when the launcher as a whole starts or stops being reachable, not every reconnect of one relay. */
+    /** Logs when the launcher becomes reachable, and when it has been unreachable for a while; not every reconnect. */
     private fun report(why: String) {
         val up = links.filter { it.ready }
-        if (up.isNotEmpty() == wasReady) return
-        if (up.isEmpty() && links.any { !it.tried }) return
-        wasReady = up.isNotEmpty()
-        log(if (up.isNotEmpty()) "Glasses launcher: ready (${up.joinToString { it.name }})" else "Glasses launcher: offline, retrying ($why)")
+        if (up.isNotEmpty()) {
+            gap?.cancel(false); gap = null
+            if (wasReady != true) log("Glasses launcher: ready (${up.joinToString { it.name }})")
+            wasReady = true
+        } else if (wasReady != false && gap == null && links.all { it.tried }) {
+            gap = later(GAP_WORTH_LOGGING) { gap = null; wasReady = false; log("Glasses launcher: offline, retrying ($why)") }
+        }
     }
 
     private fun heard(link: Link, text: String) {
@@ -116,7 +120,7 @@ class LaunchListener(
             }
         }
 
-        private fun ping() { beat?.cancel(false); beat = later(KEEP_ALIVE / 2L) { if (ready) { send(Mqtt.ping()); ping() } } }
+        private fun ping() { beat?.cancel(false); beat = later(PING_EVERY) { if (ready) { send(Mqtt.ping()); ping() } } }
 
         fun drop() {
             beat?.cancel(false); beat = null
@@ -135,7 +139,14 @@ class LaunchListener(
     }
 
     companion object {
-        private const val KEEP_ALIVE = 90
+        /**
+         * How long a relay should put up with silence (it allows 1.5 times this). Long, because a sleeping phone doesn't
+         * run our timers: with 90 s the relays hung up every couple of minutes, all night.
+         */
+        private const val KEEP_ALIVE = 1800
+        private const val PING_EVERY = 60L
+        /** Short gaps are normal (the page keeps asking for 25 s), so only longer ones are worth a log line. */
+        private const val GAP_WORTH_LOGGING = 60L
         /** Keep in step with RELAYS in gemini/gemini.js. */
         val RELAYS = mapOf("emqx" to "https://broker.emqx.io:8084/mqtt", "hivemq" to "https://broker.hivemq.com:8884/mqtt")
     }

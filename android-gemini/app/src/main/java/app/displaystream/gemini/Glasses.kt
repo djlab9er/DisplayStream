@@ -57,6 +57,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -915,14 +916,23 @@ object Glasses {
 
             val said = MutableStateFlow("")
             val homeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            val looking = java.util.concurrent.atomic.AtomicBoolean(false)
+            val lookPhoto = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+            val lookedAt = java.util.concurrent.atomic.AtomicLong(0)
             // If Google rejects one of the optional settings, try again with fewer.
             for (fallback in 0..2) {
                 if (stop.isCompleted) return@coroutineScope null
                 val t = LiveTalk(appCtx ?: error("app not ready"), apiKey(), fallback, { say(it) },
                     onText = { user, text -> if (!user) said.value = text },
                     onCall = { name, args ->
-                        homeCalls.incrementAndGet()
-                        try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
+                        if (name == LiveTalk.LOOK) {
+                            val now = talk
+                            if (now == null || !looking.compareAndSet(false, true)) true to JSONObject().put("error", "Already taking a photo.")
+                            else try { look(s, now, args, lookPhoto) } finally { lookedAt.set(System.currentTimeMillis()); looking.set(false) }
+                        } else {
+                            homeCalls.incrementAndGet()
+                            try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
+                        }
                     })
                 talk = t
                 t.open()
@@ -965,18 +975,28 @@ object Glasses {
                     if (t.talking && LiveWords.interrupts(r.text, said.value)) { cutOffs++; t.hush(); say("Interrupted by: ${r.text.take(60)}") }
                 }
             }
-            // Speech recognition can stop by itself; start it again.
+            // Speech recognition can stop by itself, and a photo often stops it; start it again. A start can be refused
+            // or not take, so keep trying for a while, but not while a photo is still on its way.
             var restarts = 0
             jobs += launch {
                 speech.state.collect { st ->
-                    if (st == SpeechState.STOPPED && restarts < 200) { restarts++; delay(300); speech.start() }
+                    if (st != SpeechState.STOPPED) return@collect
+                    var tries = 0
+                    while (speech.state.value == SpeechState.STOPPED && tries < 15 && restarts < 200) {
+                        while (looking.get()) delay(100)
+                        delay(if (tries == 0) 300 else 1000)
+                        if (speech.state.value != SpeechState.STOPPED) break
+                        tries++; restarts++
+                        speech.start().fold(onSuccess = {}, onFailure = { e, _ -> say("Speech restart $tries: ${e.description}") })
+                    }
+                    if (tries > 0) say("Speech: ${if (speech.state.value == SpeechState.STOPPED) "didn't come back" else "listening again"} after $tries tries")
                 }
             }
             // Redraw at most about once a second, and only when something changed.
             jobs += launch {
                 var shown = ""
                 while (true) {
-                    val title = if (homeCalls.get() > 0) "ONE MOMENT…" else if (t.talking) "GEMINI" else "LISTENING…"
+                    val title = if (looking.get()) "LOOKING…" else if (homeCalls.get() > 0) "ONE MOMENT…" else if (t.talking) "GEMINI" else "LISTENING…"
                     val you = partial.takeIf { it.isNotEmpty() && !echoPossible() } ?: heard
                     val key = title + "|" + you + "|" + said.value
                     if (key != shown) { shown = key; liveScreen(title, you, said.value) }
@@ -992,7 +1012,7 @@ object Glasses {
                 why = when {
                     stop.isCompleted -> stop.await()
                     t.ended.isCompleted -> "stopped: " + t.ended.await()
-                    now - maxOf(heardAt, t.lastVoiceAt) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
+                    !looking.get() && now - maxOf(heardAt, t.lastVoiceAt, lookedAt.get()) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
                     now - t0 > LIVE_MAX_MS -> "ended at the ${LIVE_MAX_MS / 60_000} minute limit"
                     else -> ""
                 }
@@ -1006,6 +1026,52 @@ object Glasses {
             jobs.forEach { it.cancel() }
             HomeWake.release("Live ended")
             try { speech.stop(); s.removeSpeech() } catch (e: Exception) { say("Live: speech stop: ${e.message}") }
+        }
+    }
+
+    /**
+     * Live's "look": answers a question about what the wearer sees. The photo is looked at by the same model and in the
+     * same way as Look's; Live gets the answer as text and says it.
+     */
+    private suspend fun look(
+        s: DeviceSession, t: LiveTalk, args: JSONObject, last: java.util.concurrent.atomic.AtomicReference<ByteArray?>,
+    ): Pair<Boolean, JSONObject> {
+        val question = args.optString("question").ifBlank { "What am I looking at?" }
+        try {
+            val old = last.get()
+            val jpeg = if (old != null && args.has("new_photo") && !args.optBoolean("new_photo", true)) old
+                else livePhoto(s, t)?.also { last.set(it) }
+                    ?: return true to JSONObject().put("error", "The photo didn't come through. The wearer can ask again.")
+            val t0 = System.currentTimeMillis()
+            val a = Gemini.see(apiKey(), jpeg, model(), question) { say(it) }
+            say("Live look: ${if (jpeg === old) "same photo, " else ""}answered in ${(System.currentTimeMillis() - t0) / 100 / 10.0} s")
+            return false to JSONObject().put("photo", "worked").put("answer", a)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            say("Live look failed: ${e.message}")
+            return true to JSONObject().put("error", "Looking didn't work: ${e.message?.take(100)}")
+        }
+    }
+
+    /** Takes a photo during a Live conversation, with the lens and the sound off meanwhile. Null if it didn't come through. */
+    private suspend fun livePhoto(s: DeviceSession, t: LiveTalk): ByteArray? = withContext(Dispatchers.Main) {
+        val t0 = System.currentTimeMillis()
+        try {
+            t.hold()
+            ensure(Permission.CAMERA)
+            smallPhoto = false
+            detachDisplay(s)
+            val photo = withTimeoutOrNull(30_000) {
+                standalonePhoto(s) ?: run { say("Live look: trying the photo once more"); standalonePhoto(s) }
+            }
+            say("Live look: ${if (photo == null) "no photo" else "photo ${photo.width}x${photo.height}"} after ${(System.currentTimeMillis() - t0) / 100 / 10.0} s")
+            photo?.let { withContext(Dispatchers.Default) { Gemini.encode(it, LIVE_LOOK_EDGE) } }
+        } finally {
+            // Same care as after Look's photo: give the glasses a moment before the lens and the sound come back. On its
+            // own, so the question can go to Gemini meanwhile, and so it also happens if Live ends right now.
+            t.dropVoice() // anything said during the photo ("let me look") is out of date
+            scope.launch { delay(1500); reattachDisplay(s); t.release() }
         }
     }
 
@@ -1145,7 +1211,24 @@ object Glasses {
             is ByteBuffer -> { val b = data.duplicate().apply { rewind() }; ByteArray(b.remaining()).also { b.get(it) } }
             else -> return null
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { upright(it, bytes) }
+    }
+
+    /** Decoding ignores the photo's rotation tag, so without this Gemini gets to see some photos sideways. */
+    private fun upright(b: Bitmap, bytes: ByteArray): Bitmap = try {
+        val tag = android.media.ExifInterface(bytes.inputStream())
+            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_UNDEFINED)
+        val turn = when (tag) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        say("Photo: ${b.width}x${b.height}, rotation tag $tag${if (turn != 0f) ", turned ${turn.toInt()}°" else ""}")
+        if (turn == 0f) b
+        else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(turn) }, true)
+    } catch (e: Exception) {
+        say("Photo: rotation unknown (${e.message})"); b
     }
 
     /** The older path: a camera stream (with the glasses mic for voice) and, if needed, an in-stream photo. */
@@ -1267,6 +1350,8 @@ object Glasses {
     private const val SPEECH_LEVEL = 250
     /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
     private const val LIVE_QUIET_MS = 45_000L
+    /** Longest edge of a Live photo: enough to read signs and labels. */
+    private const val LIVE_LOOK_EDGE = 1024
     private const val LIVE_MAX_MS = 10 * 60_000L
 
     private fun wavOf(pcm: ByteArray, rate: Int = 16000): ByteArray {
