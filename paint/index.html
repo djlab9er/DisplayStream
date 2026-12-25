@@ -19,6 +19,12 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
 #menu[hidden]{display:none}
 #menu div{padding:13px 22px;border:3px solid #555;border-radius:20px;background:#141018;font-size:26px}
 #menu div.on{border-color:#22e6ff;background:#0b3440}
+#pair{position:absolute;inset:0;padding:70px 40px 0;text-align:center;background:#000}
+#pair[hidden]{display:none}
+#pair p{margin:0 0 20px}
+#pair .url{font-size:22px;color:#3ef0ff;overflow-wrap:anywhere}
+#code{font:700 46px/1.2 ui-monospace,monospace;letter-spacing:.04em;white-space:nowrap}
+#pair .small{font-size:22px;color:#ccc}
 </style>
 </head>
 <body>
@@ -26,10 +32,20 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
 <canvas id="live" width="600" height="600"></canvas>
 <div id="hud"><p id="tip" role="status"></p><span id="mode"></span></div>
 <div id="menu" role="menu" hidden></div>
+<div id="pair" hidden>
+  <p id="pstate" role="status"></p>
+  <p>On your phone, open</p>
+  <p class="url">djlab9er.github.io/<br>DisplayStream/paint/phone</p>
+  <p>and enter this code once</p>
+  <p id="code"></p>
+  <p class="small">Quick pinch to go back</p>
+</div>
 <noscript>This app needs JavaScript.</noscript>
+<script src="common.js"></script>
 <script>
 /*
- * Air-Paint: draw with the Neural Band. No camera, no sound, nothing leaves the glasses.
+ * Air-Paint: draw with the Neural Band. No camera, no sound. A drawing leaves the glasses only
+ * with Send to phone, and then encrypted (see common.js).
  *   pinch + drag  paint (or move the brush in Move)     swipe left/right  color
  *   quick pinch   switch Draw / Move                    swipe up          undo
  *                                                       swipe down        menu
@@ -43,8 +59,8 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   var HOOK_PX = 18;       // wobble this close to the end of a line is trimmed on release
   var HOOK_MS = 800;
   var SPEEDS = [0.4, 0.6, 0.8, 1], SPEED_NAMES = ['Slow', 'Normal', 'Fast', 'Fastest'];
-  var SIZES = [5, 9, 16], SIZE_NAMES = ['Thin', 'Medium', 'Thick'];
-  var COLORS = ['#3ef0ff', '#ff3ea5', '#ffa43b', '#9dff5c', '#9b5cff']; // same neon as the Gemini app (Retro.kt)
+  var SIZES = Air.SIZES, SIZE_NAMES = ['Thin', 'Medium', 'Thick'];
+  var COLORS = Air.COLORS;
   var EDGE = 34, FAR = 450;  // keep ink this far from the lens edge; how far past the lens a drawing may grow
   var HUD_MS = 2500;
   var KEY = 'air-paint-1', MAX_STROKES = 400;
@@ -58,7 +74,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   function load() {
     try {
       var o = JSON.parse(localStorage.getItem(KEY)); if (!o) return;
-      if (Array.isArray(o.strokes)) S.strokes = o.strokes.filter(function (s) { return s && COLORS[s.c] && SIZES[s.w] && Array.isArray(s.p) && s.p.length > 1; });
+      S.strokes = Air.clean(o.strokes);
       if (COLORS[o.color]) S.color = o.color;
       if (SIZES[o.size]) S.size = o.size;
       if (SPEEDS[o.speed]) S.speed = o.speed;
@@ -130,21 +146,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   }
 
   // ---- Drawing ----
-  function trace(g, p) {
-    g.beginPath(); g.moveTo(p[0][0], p[0][1]);
-    for (var i = 1; i < p.length - 1; i++) g.quadraticCurveTo(p[i][0], p[i][1], (p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2);
-    g.lineTo(p[p.length - 1][0], p[p.length - 1][1]);
-  }
-  function paint(g, s) {
-    if (s.p.length < 2) return;
-    var w = SIZES[s.w];
-    g.lineCap = g.lineJoin = 'round'; g.strokeStyle = COLORS[s.c];
-    trace(g, s.p);
-    g.globalAlpha = .22; g.lineWidth = w * 2.4; g.stroke();
-    g.globalAlpha = 1; g.lineWidth = w; g.stroke();
-    g.globalAlpha = .55; g.strokeStyle = '#fff'; g.lineWidth = w * .3; g.stroke();
-    g.globalAlpha = 1;
-  }
+  var paint = Air.paint;
   function view(g) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 600, 600); g.setTransform(V.k, 0, 0, V.k, V.x, V.y); }
   function redraw() { view(ink); S.strokes.forEach(function (s) { paint(ink, s); }); }
 
@@ -198,7 +200,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     var dx = e.clientX - pin.x, dy = e.clientY - pin.y, d = Math.hypot(dx, dy);
     if (!d) return;
     pin.x = e.clientX; pin.y = e.clientY; pin.travel += d;
-    if (menu) return;
+    if (menu || pairing) return;
     // The scale is fixed for the whole pinch, so shapes keep their form while the view shrinks to fit.
     pin.vx = far(pin.vx + dx * pin.k); pin.vy = far(pin.vy + dy * pin.k);
     if (pin.travel <= TAP_PX) return;
@@ -248,6 +250,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
   addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   function press() {
+    if (pairing) { hidePair(); return; }
     if (menu) { choose(); return; }
     moving = !moving;
     if (seenTips === 1) nextTip(); else if (seenTips > 2) say(moving ? 'Pinch and drag to move the brush' : '', 2500);
@@ -264,6 +267,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     if (!/^Arrow/.test(e.key)) return;
     e.preventDefault(); if (pin) return;
     var d = e.key.slice(5);
+    if (pairing) return;
     if (menu) {
       if (d === 'Down') sel = (sel + 1) % menu.length;
       if (d === 'Up') sel = (sel + menu.length - 1) % menu.length;
@@ -288,6 +292,7 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
     var m = [['Keep painting', close], ['Brush: ' + SIZE_NAMES[S.size], function () { S.size = (S.size + 1) % SIZES.length; }],
       ['Speed: ' + SPEED_NAMES[S.speed], function () { S.speed = (S.speed + 1) % SPEEDS.length; }],
       ['Shape help: ' + (S.tidy ? 'On' : 'Off'), function () { S.tidy = S.tidy ? 0 : 1; }]];
+    if (S.strokes.length) m.push(['Send to phone', function () { close(); send(); }]);
     if (redo.length) m.push(['Redo', function () { S.strokes.push(redo.pop()); redraw(); if (!redo.length) sel = 0; }]);
     if (S.strokes.length) m.push([sure ? 'Pinch again to clear' : 'Clear', function () {
       if (!sure) { sure = true; return; }
@@ -304,6 +309,49 @@ canvas{position:absolute;inset:0;width:600px;height:600px}
       var d = document.createElement('div'); d.setAttribute('role', 'menuitem'); d.textContent = m[0];
       if (i === sel) d.className = 'on'; box.appendChild(d);
     });
+  }
+
+  // ---- Send to phone ----
+  // The relays hold on to the latest drawing, so the phone page can be opened later. When the phone has it, it answers.
+  var CODE_KEY = 'air-paint-code', pairing = false, link = null, giveUp = 0;
+  function code() {
+    try { var c = localStorage.getItem(CODE_KEY); if (Air.CODE.test(c)) return c; } catch (e) {}
+    if (!code.made) code.made = Air.makeCode();
+    try { localStorage.setItem(CODE_KEY, code.made); } catch (e) {}
+    return code.made;
+  }
+  function showPair(t) { pairing = true; $('pstate').textContent = t; $('code').textContent = code().match(/.{4}/g).join(' '); $('pair').hidden = false; hud(); }
+  function hidePair() { pairing = false; $('pair').hidden = true; hud(); }
+  function unlink() { clearTimeout(giveUp); if (link) link.stop(); link = null; }
+  function send() {
+    unlink();
+    var id = Air.randomId(), sent = false, mine = link = { stop: function () {} };
+    var known = false; try { known = !!localStorage.getItem(CODE_KEY + '-ok'); } catch (e) {}
+    var note = function (t, ms) { if (pairing) $('pstate').textContent = t; else say(t, ms); };
+    if (known) say('Sending\u2026', 20000); else showPair('Sending\u2026');
+    var drawing = { id: id, at: Date.now(), strokes: S.strokes };
+    Air.keys(code()).then(function (k) {
+      return Air.seal(k, drawing).then(function (bytes) {
+        if (link !== mine) return;
+        link = mine = Air.connect(k.ok, {
+          ready: function (r) { r.send(k.topic, bytes, true); },
+          sent: function () {
+            if (sent || link !== mine) return; sent = true;
+            note('Sent. Waiting for your phone\u2026', 20000);
+            setTimeout(function () { if (link === mine && !pairing) showPair('Sent. It is waiting for your phone.'); else if (link === mine) note('Sent. It is waiting for your phone.'); }, 7000);
+          },
+          message: function (t, b) {
+            Air.unseal(k, b).then(function (m) {
+              if (m.got !== id || link !== mine) return;
+              try { localStorage.setItem(CODE_KEY + '-ok', '1'); } catch (e) {}
+              unlink(); if (pairing) hidePair(); say('On your phone \u2713', 4000);
+            }, function () {});
+          }
+        });
+        setTimeout(function () { if (link === mine && !sent) { unlink(); note('Couldn\u2019t send. Check the glasses\u2019 internet and try again.', 6000); } }, 20000);
+        giveUp = setTimeout(unlink, 300000);
+      });
+    }).catch(function (e) { if (link === mine) { unlink(); note('Couldn\u2019t send (' + e.name + ').', 6000); } });
   }
 
   load(); if (S.strokes.length) { seenTips = 3; say('Welcome back', 2000); } else say(TIPS[0]);
