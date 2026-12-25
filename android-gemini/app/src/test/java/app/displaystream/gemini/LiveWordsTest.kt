@@ -33,4 +33,18 @@ class LiveWordsTest {
         assertFalse("a single stray word", LiveWords.interrupts("mm", story))
         assertFalse(LiveWords.interrupts("he loved to chase", story))
     }
+
+    @Test fun questionsAboutWhatTheWearerSees() {
+        for (q in listOf("What am I looking at?", "Hey, what am I looking at right now?", "What does this say?", "Okay and what does that sign say?",
+            "What do you see?", "Can you read this for me?", "Take a look at this", "Look at this.", "What's this?", "What kind of plant is this?",
+            "I'm at the store. What does this label say?", "What’s in front of me?"))
+            assertTrue(q, LiveWords.asksToLook(q))
+    }
+
+    @Test fun ordinaryTalkDoesNotStartTheCamera() {
+        for (q in listOf("Does this look sturdy to you?", "What do you think is gonna be made from this?", "What did he say?", "I want to look at this movie tonight",
+            "Turn off the lights", "What are some ideas for a Christmas present?", "What does the Bible say about this?", "Don't look at this",
+            "What is this song about?", "Can you provide me a link for that?", "I don't know what I'm looking at in my life", "Run bedtime"))
+            assertFalse(q, LiveWords.asksToLook(q))
+    }
 }

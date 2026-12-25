@@ -33,6 +33,27 @@ object LiveWords {
         return h.any { it in STOP } && h.all { it in STOP || it in FILLER }
     }
 
+    private const val THIS = "(this|that|these|those)"
+    private const val THING = "(sign|label|note|page|paper|text|box|package|menu|list|letter|card|screen|sticker|tag|bottle|book)"
+    private val LOOK = listOf(
+        Regex("\\bwhat am i looking at( right now| here| now)?$"),
+        Regex("\\bwhat (do|can) you see( right now| here| now)?$"),
+        Regex("\\bwhat (does|do|did) ($THIS( $THING)?|the $THING) say\\b"),
+        Regex("\\b(what's|what is) in front of me\\b"),
+        Regex("\\b(what's|what is|what are) (this|these)( thing| things)?( here)?$"),
+        Regex("\\bwhat (kind|type|sort|brand|color|colour) (of \\w+ )?(is|are) $THIS$"),
+        Regex("^((hey|okay|ok|so|and|now|gemini|please|just|can|could|will|would|you) )*(take a look|look at $THIS|read ($THIS|the $THING))( $THING)?( at $THIS)?( for me)?( please)?$"),
+    )
+
+    /**
+     * Clearly a question about what's in front of the wearer, so the camera can start before Gemini asks for it.
+     * Kept short on purpose: a miss only costs two seconds, a wrong match takes a photo nobody wanted.
+     */
+    fun asksToLook(heard: String): Boolean {
+        val t = words(heard).joinToString(" ")
+        return LOOK.any { it.containsMatchIn(t) }
+    }
+
     /** Enough to cut Gemini off mid-sentence: a stop word or at least two words, so a cough or "mm" doesn't. */
     fun interrupts(heard: String, geminiSaid: String): Boolean =
         !isEcho(heard, geminiSaid) && (isStop(heard) || words(heard).size >= 2)

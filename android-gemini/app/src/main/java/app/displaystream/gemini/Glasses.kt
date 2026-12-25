@@ -916,7 +916,11 @@ object Glasses {
 
             val said = MutableStateFlow("")
             val homeCalls = java.util.concurrent.atomic.AtomicInteger(0)
-            val looking = java.util.concurrent.atomic.AtomicBoolean(false)
+            /** More than 0 while a photo is being taken or looked at. */
+            val looks = java.util.concurrent.atomic.AtomicInteger(0)
+            val inLook = java.util.concurrent.atomic.AtomicBoolean(false)
+            /** A photo started from the wearer's words alone, for the look call that should follow. */
+            val early = java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Deferred<ByteArray?>?>(null)
             val lookPhoto = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
             val lookedAt = java.util.concurrent.atomic.AtomicLong(0)
             // If Google rejects one of the optional settings, try again with fewer.
@@ -927,8 +931,13 @@ object Glasses {
                     onCall = { name, args ->
                         if (name == LiveTalk.LOOK) {
                             val now = talk
-                            if (now == null || !looking.compareAndSet(false, true)) true to JSONObject().put("error", "Already taking a photo.")
-                            else try { look(s, now, args, lookPhoto) } finally { lookedAt.set(System.currentTimeMillis()); looking.set(false) }
+                            if (now == null || !inLook.compareAndSet(false, true)) true to JSONObject().put("error", "Already taking a photo.")
+                            else {
+                                looks.incrementAndGet()
+                                try { look(s, now, args, lookPhoto, early.getAndSet(null)) } finally {
+                                    lookedAt.set(System.currentTimeMillis()); looks.decrementAndGet(); inLook.set(false)
+                                }
+                            }
                         } else {
                             homeCalls.incrementAndGet()
                             try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
@@ -966,6 +975,24 @@ object Glasses {
                 say("Heard: ${text.take(60)}")
                 t.hush()
                 t.say(text)
+                // Clearly about what they see: start the camera now. Gemini asks for the photo about 2 s later and gets this one.
+                if (looks.get() == 0 && early.get() == null && LiveWords.asksToLook(text)) {
+                    say("Live look: starting the camera early")
+                    looks.incrementAndGet()
+                    val d = async {
+                        try { livePhoto(s, t) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { say("Live look: early photo failed: ${e.message}"); null }
+                        finally { lookedAt.set(System.currentTimeMillis()); looks.decrementAndGet() }
+                    }
+                    early.set(d)
+                    jobs += d
+                    jobs += launch {
+                        d.join()
+                        delay(8000)
+                        if (early.compareAndSet(d, null)) say("Live look: Gemini didn't need that photo")
+                    }
+                }
             }
             jobs += launch {
                 speech.transcriptions.collect { r ->
@@ -983,7 +1010,7 @@ object Glasses {
                     if (st != SpeechState.STOPPED) return@collect
                     var tries = 0
                     while (speech.state.value == SpeechState.STOPPED && tries < 15 && restarts < 200) {
-                        while (looking.get()) delay(100)
+                        while (looks.get() > 0) delay(100)
                         delay(if (tries == 0) 300 else 1000)
                         if (speech.state.value != SpeechState.STOPPED) break
                         tries++; restarts++
@@ -996,7 +1023,7 @@ object Glasses {
             jobs += launch {
                 var shown = ""
                 while (true) {
-                    val title = if (looking.get()) "LOOKING…" else if (homeCalls.get() > 0) "ONE MOMENT…" else if (t.talking) "GEMINI" else "LISTENING…"
+                    val title = if (looks.get() > 0) "LOOKING…" else if (homeCalls.get() > 0) "ONE MOMENT…" else if (t.talking) "GEMINI" else "LISTENING…"
                     val you = partial.takeIf { it.isNotEmpty() && !echoPossible() } ?: heard
                     val key = title + "|" + you + "|" + said.value
                     if (key != shown) { shown = key; liveScreen(title, you, said.value) }
@@ -1012,7 +1039,7 @@ object Glasses {
                 why = when {
                     stop.isCompleted -> stop.await()
                     t.ended.isCompleted -> "stopped: " + t.ended.await()
-                    !looking.get() && now - maxOf(heardAt, t.lastVoiceAt, lookedAt.get()) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
+                    looks.get() == 0 && now - maxOf(heardAt, t.lastVoiceAt, lookedAt.get()) > LIVE_QUIET_MS -> "ended after ${LIVE_QUIET_MS / 1000} s of silence"
                     now - t0 > LIVE_MAX_MS -> "ended at the ${LIVE_MAX_MS / 60_000} minute limit"
                     else -> ""
                 }
@@ -1035,13 +1062,16 @@ object Glasses {
      */
     private suspend fun look(
         s: DeviceSession, t: LiveTalk, args: JSONObject, last: java.util.concurrent.atomic.AtomicReference<ByteArray?>,
+        early: kotlinx.coroutines.Deferred<ByteArray?>?,
     ): Pair<Boolean, JSONObject> {
         val question = args.optString("question").ifBlank { "What am I looking at?" }
         try {
             val old = last.get()
-            val jpeg = if (old != null && args.has("new_photo") && !args.optBoolean("new_photo", true)) old
-                else livePhoto(s, t)?.also { last.set(it) }
-                    ?: return true to JSONObject().put("error", "The photo didn't come through. The wearer can ask again.")
+            val jpeg = if (early == null && old != null && args.has("new_photo") && !args.optBoolean("new_photo", true)) old
+                else (if (early != null) early.await() else livePhoto(s, t))?.also {
+                    last.set(it)
+                    t.dropVoice() // anything said before the photo was looked at ("let me look") is out of date
+                } ?: return true to JSONObject().put("error", "The photo didn't come through. The wearer can ask again.")
             val t0 = System.currentTimeMillis()
             val a = Gemini.see(apiKey(), jpeg, model(), question) { say(it) }
             say("Live look: ${if (jpeg === old) "same photo, " else ""}answered in ${(System.currentTimeMillis() - t0) / 100 / 10.0} s")
@@ -1070,7 +1100,6 @@ object Glasses {
         } finally {
             // Same care as after Look's photo: give the glasses a moment before the lens and the sound come back. On its
             // own, so the question can go to Gemini meanwhile, and so it also happens if Live ends right now.
-            t.dropVoice() // anything said during the photo ("let me look") is out of date
             scope.launch { delay(1500); reattachDisplay(s); t.release() }
         }
     }
@@ -1149,10 +1178,15 @@ object Glasses {
         try {
             val photo = camera.photo
             val result = CompletableDeferred<Bitmap?>()
+            fun at() = System.currentTimeMillis() - t0
+            var firstData = 0L; var arrived = 0L; var kb = 0
+            jobs += scope.launch { photo.transferProgressStream.collect { if (firstData == 0L) firstData = at() } }
             jobs += scope.launch { photo.errors.collect { say("Photo (new method) error: $it"); result.complete(null) } }
             jobs += scope.launch {
                 photo.photoStream.collect { c ->
                     val data: Any = c.imageData
+                    arrived = at()
+                    kb = (when (data) { is ByteArray -> data.size; is ByteBuffer -> data.limit(); else -> 0 }) / 1024
                     result.complete(withContext(Dispatchers.Default) { decodeImage(data) })
                 }
             }
@@ -1162,6 +1196,7 @@ object Glasses {
                 standaloneOk = false
                 return null
             }
+            val readyAt = at()
             // A smaller photo is a shorter Bluetooth transfer, which matters when the link is weak (outdoors).
             // Transcription needs detail, so Translate keeps the default size.
             if (!(smallPhoto && capturePhotoLow(photo))) photo.capturePhoto() // defaults: medium size and quality
@@ -1172,7 +1207,8 @@ object Glasses {
                 return null
             }
             standaloneOk = true
-            say("Photo (new method) in ${System.currentTimeMillis() - t0} ms")
+            say("Photo (new method) in ${at()} ms: camera ready $readyAt, first data ${if (firstData == 0L) "?" else "$firstData"}, all $kb KB received $arrived")
+            logPhotoSizes(photo)
             return b
         } catch (e: Exception) {
             say("Photo (new method) error: ${e.message}")
@@ -1182,6 +1218,19 @@ object Glasses {
             jobs.forEach { it.cancel() }
             camera.stop()
         }
+    }
+
+    private var photoSizesLogged = false
+
+    /** Once per app start: which photo sizes this toolkit version offers, to see whether a smaller (faster) one exists. */
+    private fun logPhotoSizes(photo: Any) {
+        if (photoSizesLogged) return
+        photoSizesLogged = true
+        val sizes = runCatching {
+            photo.javaClass.methods.filter { it.name.startsWith("capturePhoto") }.flatMap { it.parameterTypes.toList() }.distinct()
+                .joinToString { t -> t.simpleName + (t.enumConstants?.joinToString("/", "=") { (it as? Enum<*>)?.name ?: "$it" } ?: "") }
+        }.getOrElse { "unknown (${it.message})" }
+        say("Photo sizes offered: $sizes")
     }
 
     /** Set per ask: Look/Speak use small photos, Translate the default. */
