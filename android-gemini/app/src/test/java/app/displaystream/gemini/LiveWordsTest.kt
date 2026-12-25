@@ -47,4 +47,11 @@ class LiveWordsTest {
             "What is this song about?", "Can you provide me a link for that?", "I don't know what I'm looking at in my life", "Run bedtime"))
             assertFalse(q, LiveWords.asksToLook(q))
     }
+
+    @Test fun readingNeedsASharperPhoto() {
+        assertTrue(LiveWords.needsSharpText("What does this say?"))
+        assertTrue(LiveWords.needsSharpText("How about this? What does the text on the phone screen say?"))
+        assertFalse(LiveWords.needsSharpText("What am I looking at?"))
+        assertFalse(LiveWords.needsSharpText("What color is this?"))
+    }
 }

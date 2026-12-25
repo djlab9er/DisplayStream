@@ -54,6 +54,12 @@ object LiveWords {
         return LOOK.any { it.containsMatchIn(t) }
     }
 
+    private val READING = setOf("read", "reads", "say", "says", "said", "text", "written", "writing", "wrote", "word", "words", "spell", "sign",
+        "signs", "label", "labels", "note", "menu", "list", "letter", "page", "screen", "price", "prices", "number", "numbers", "instructions")
+
+    /** Probably needs the photo's fine print, so it's worth a slightly bigger file. */
+    fun needsSharpText(question: String) = words(question).any { it in READING }
+
     /** Enough to cut Gemini off mid-sentence: a stop word or at least two words, so a cough or "mm" doesn't. */
     fun interrupts(heard: String, geminiSaid: String): Boolean =
         !isEcho(heard, geminiSaid) && (isStop(heard) || words(heard).size >= 2)

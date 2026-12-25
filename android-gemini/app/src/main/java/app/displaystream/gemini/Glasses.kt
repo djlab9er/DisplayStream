@@ -251,6 +251,7 @@ object Glasses {
                 sessionJob = job
                 val ss = CoroutineScope(job + Dispatchers.Main)
                 sessionScope = ss
+                var started = false
                 ss.launch {
                     s.errors.collect {
                         say("Session error: ${it.description}")
@@ -264,11 +265,21 @@ object Glasses {
                 ss.launch {
                     s.state.collect { st ->
                         say("Session: $st")
+                        if (st == DeviceSessionState.STARTED) started = true
                         if (st == DeviceSessionState.STARTED && display == null) attachDisplay(s, ss)
                         if (st == DeviceSessionState.STOPPED && session === s) endedByGlasses()
                     }
                 }
                 s.start()
+                // Starting normally takes under a second. It can also hang for good (Dec 25), and then only a fresh
+                // process helped, so: one more try, then restart the app's link.
+                scope.launch {
+                    delay(START_LIMIT_MS)
+                    if (session !== s || started) return@launch
+                    say("The glasses didn't start the session within ${START_LIMIT_MS / 1000} s")
+                    disconnect()
+                    if (attempt == 0) retryJob = scope.launch { delay(1200); if (session == null) connect(1) } else restartLink()
+                }
             },
             onFailure = { e, _ ->
                 say("Could not create session: ${e.description}" + if (attempt == 0) (if (glassesLinked()) "" else " (glasses not linked yet)") else "")
@@ -996,7 +1007,7 @@ object Glasses {
                     looks.incrementAndGet()
                     val d = async {
                         try {
-                            livePhoto(s, t)?.let { jpeg ->
+                            livePhoto(s, t, sharp = LiveWords.needsSharpText(text))?.let { jpeg ->
                                 val t1 = System.currentTimeMillis()
                                 val a = try { Gemini.see(apiKey(), jpeg, model(), text) { say(it) } }
                                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -1101,7 +1112,7 @@ object Glasses {
             val old = last.get()
             val jpeg = if (early != null && old != null) old
                 else if (old != null && args.has("new_photo") && !args.optBoolean("new_photo", true)) old
-                else livePhoto(s, t)?.also {
+                else livePhoto(s, t, sharp = LiveWords.needsSharpText(question))?.also {
                     last.set(it)
                     t.dropVoice() // anything said before the photo was looked at ("let me look") is out of date
                 } ?: return true to JSONObject().put("error", "The photo didn't come through. The wearer can ask again.")
@@ -1117,13 +1128,16 @@ object Glasses {
         }
     }
 
-    /** Takes a photo during a Live conversation, with the lens and the sound off meanwhile. Null if it didn't come through. */
-    private suspend fun livePhoto(s: DeviceSession, t: LiveTalk): ByteArray? = withContext(Dispatchers.Main) {
+    /**
+     * Takes a photo during a Live conversation, with the lens and the sound off meanwhile. Null if it didn't come through.
+     * [sharp] = normal compression, for reading text: strong compression left small text blurry (Dec 25) and saves under a second.
+     */
+    private suspend fun livePhoto(s: DeviceSession, t: LiveTalk, sharp: Boolean): ByteArray? = withContext(Dispatchers.Main) {
         val t0 = System.currentTimeMillis()
         try {
             t.hold()
             ensure(Permission.CAMERA)
-            smallPhoto = true
+            smallPhoto = !sharp
             detachDisplay(s)
             val photo = withTimeoutOrNull(30_000) {
                 standalonePhoto(s) ?: run { say("Live look: trying the photo once more"); standalonePhoto(s) }
@@ -1175,7 +1189,7 @@ object Glasses {
     private suspend fun capture(s: DeviceSession, voice: Boolean, skipPhoto: Boolean = false, translate: Boolean = false): Capture {
         ensure(Permission.CAMERA)
         if (voice) ensure(Permission.MICROPHONE)
-        smallPhoto = !translate
+        smallPhoto = false // the question may be about text, see livePhoto
         if (skipPhoto) return streamCapture(s, voice, skipPhoto = true)
         val wav = if (voice) streamCapture(s, voice = true, skipPhoto = true).wav else null
         // Meta's known-issues page: "Do not combine capture with display capabilities." So take the lens away
@@ -1437,6 +1451,7 @@ object Glasses {
     private const val SPEECH_LEVEL = 250
     /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
     private const val LIVE_QUIET_MS = 45_000L
+    private const val START_LIMIT_MS = 10_000L
     /** Longest edge of a Live photo: enough to read signs and labels. */
     private const val LIVE_LOOK_EDGE = 1024
     private const val LIVE_MAX_MS = 10 * 60_000L
