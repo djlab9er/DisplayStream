@@ -384,19 +384,22 @@ object Glasses {
 
     private fun home(note: String? = null) {
         leaveDevices()
-        val banner = Retro.banner()
-        show {
-            flexBox(direction = Direction.COLUMN, gap = 6) {
-                // Retro title art floats above the frosted card (its black parts are see-through on the lens).
-                image(bitmap = banner, sizePreset = ImageSize.FILL)
-                flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
-                    text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                    actions()
-                    buttonGroup {
-                        button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
-                        button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
-                            onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
-                    }
+        show(content = homeScreen(note, Retro.banner()))
+        flyBanner(note)
+    }
+
+    private fun homeScreen(note: String?, banner: Bitmap): com.meta.wearable.dat.display.views.ContentScope.() -> Unit = {
+        flexBox(direction = Direction.COLUMN, gap = 6) {
+            // Retro title art floats above the frosted card (its black parts are see-through on the lens).
+            image(bitmap = banner, sizePreset = ImageSize.FILL)
+            flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
+                text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                // One row: the glasses shrink every button to its icon, except the selected one.
+                buttonGroup {
+                    askButtons()
+                    button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
+                    button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                        onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                 }
             }
         }
@@ -706,12 +709,49 @@ object Glasses {
         }
     }
 
-    private fun com.meta.wearable.dat.display.views.FlexBoxScope.actions() {
-        buttonGroup {
-            button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
-                onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
-            button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
-            button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
+    private fun com.meta.wearable.dat.display.views.ButtonGroupScope.askButtons() {
+        button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
+            onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
+        button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
+        button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
+    }
+
+    /** The session whose home screen has already had its flight. */
+    private var flownFor: DeviceSession? = null
+
+    /**
+     * The title's floor flies for a few seconds when Gemini opens. The toolkit can't animate and every frame replaces the
+     * whole screen over Bluetooth, so this is a flip book, played once per start. It stops as soon as anything else is shown.
+     */
+    private fun flyBanner(note: String?) {
+        val s = session ?: return
+        if (flownFor === s || busy || !displayUp.value) return
+        flownFor = s
+        val v = screenVersion
+        scope.launch {
+            val t0 = System.currentTimeMillis()
+            fun flown() = System.currentTimeMillis() - t0
+            var frames = 0; var slowest = 0L
+            var travel = 0.01f; var last = t0
+            var failed: String? = null
+            while (flown() < FLIGHT_MS && v == screenVersion && failed == null) {
+                val f0 = System.currentTimeMillis()
+                travel += RetroFloor.step(f0 - last); last = f0
+                val frame = withContext(Dispatchers.Default) { Retro.banner(travel) }
+                sendLock.withLock {
+                    val d = display
+                    if (v != screenVersion || d == null || !displayUp.value) return@withLock
+                    val c = homeScreen(note, frame)
+                    current = c // so a lens that comes back shows the frame it left off at
+                    withTimeoutOrNull(2000) {
+                        d.sendContent(c).fold(onSuccess = { frames++ }, onFailure = { e, _ -> failed = e.description })
+                    } ?: run { failed = "a frame took over 2 s" }
+                }
+                val took = System.currentTimeMillis() - f0
+                slowest = maxOf(slowest, took)
+                delay((FRAME_MS - took).coerceAtLeast(20))
+            }
+            say("Banner: $frames frames in ${flown() / 100 / 10.0} s, slowest $slowest ms${failed?.let { ", stopped: $it" } ?: ""}")
         }
     }
 
@@ -1451,6 +1491,9 @@ object Glasses {
     private const val SPEECH_LEVEL = 250
     /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
     private const val LIVE_QUIET_MS = 45_000L
+    private const val FLIGHT_MS = 5_000L
+    /** At most about 10 frames a second; the link decides what is really reached. */
+    private const val FRAME_MS = 100L
     private const val START_LIMIT_MS = 10_000L
     /** Longest edge of a Live photo: enough to read signs and labels. */
     private const val LIVE_LOOK_EDGE = 1024
