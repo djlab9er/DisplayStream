@@ -381,6 +381,8 @@ class MainActivity : AppCompatActivity() {
     /** "Hey Meta, start Gemini": Meta AI opens this screen with a marked intent. Start the glasses like the launcher does. */
     private fun voiceLaunch(i: Intent?) {
         if (i == null || !isVoiceInvocationsIntent(i)) return
+        // Opening the app from Recents repeats the old request; nobody is asking for a (re)start then.
+        if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         AppLog.add("Hey Meta: opened the app")
         KeepAliveService.start(this)
         Glasses.launchFromGlasses()
