@@ -384,6 +384,7 @@ object Glasses {
 
     private fun home(note: String? = null) {
         leaveDevices()
+        // A still picture: redrawing it to make it move reached 1 frame a second and moved the selection back to Speak every time.
         val banner = Retro.banner()
         show {
             flexBox(direction = Direction.COLUMN, gap = 6) {
@@ -391,8 +392,9 @@ object Glasses {
                 image(bitmap = banner, sizePreset = ImageSize.FILL)
                 flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
                     text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                    actions()
+                    // One row: the glasses shrink every button to its icon, except the selected one.
                     buttonGroup {
+                        askButtons()
                         button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
                         button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                             onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
@@ -706,13 +708,11 @@ object Glasses {
         }
     }
 
-    private fun com.meta.wearable.dat.display.views.FlexBoxScope.actions() {
-        buttonGroup {
-            button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
-                onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
-            button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
-            button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
-        }
+    private fun com.meta.wearable.dat.display.views.ButtonGroupScope.askButtons() {
+        button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
+            onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
+        button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
+        button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
     }
 
     /** Status screens stay text + icon only (no pictures): they appear while the camera/mic are busy. */

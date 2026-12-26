@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -86,20 +87,25 @@ object Retro {
         Mode.TRANSLATE -> Badge.TRANSLATE
     }
 
-    /** Synthwave title: chrome "GEMINI" over a striped sunset sun rising from a neon grid. 480×112 (trimmed ~25%: lit pixels cost battery and glow in dim rooms). */
+    /**
+     * Synthwave title: chrome "GEMINI" over a striped sunset sun, above a neon checkerboard floor flying towards the
+     * viewer (480×150).
+     */
     fun banner(): Bitmap = bannerCache ?: synchronized(this) {
-        bannerCache ?: drawBanner().also { bannerCache = it }
+        bannerCache ?: drawBanner(RetroFloor.STILL).also { bannerCache = it }
     }
 
     /** A glowing pill with the mode name, e.g. "◆ LOOK", on the left of a 480×48 strip (full width so it scales like the banner). */
     fun badge(b: Badge): Bitmap = synchronized(badgeCache) { badgeCache.getOrPut(b) { drawBadge(b) } }
 
-    private fun drawBanner(): Bitmap {
-        val w = 480; val h = 112
+    private fun drawBanner(travel: Float): Bitmap {
+        val w = RetroFloor.W; val h = RetroFloor.H
+        val px = IntArray(w * h) { Color.BLACK }
+        RetroFloor.paint(px, travel)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
         val c = Canvas(bmp)
-        c.drawColor(Color.BLACK)
-        val horizon = 86f
+        val horizon = RetroFloor.HORIZON.toFloat()
 
         // Sun: a half disc with a sunset gradient, cut by horizontal bands that get thicker towards the horizon.
         val cx = w / 2f; val r = 42f
@@ -113,24 +119,19 @@ object Retro {
         var y = horizon - 22f; var band = 1.6f
         while (y < horizon) { c.drawRect(cx - r, y, cx + r, y + band, gap); y += band + 5f; band += 1.3f }
         c.restore()
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = CYAN; strokeWidth = 2f; alpha = 220 }
+        c.drawLine(0f, horizon, w.toFloat(), horizon, line)
 
-        // Neon grid floor: horizontal lines bunching towards the horizon, lines fanning out from a vanishing point.
-        // Grid kept dim (alpha) so the floor reads as a hint, not a bright slab.
-        val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PINK; strokeWidth = 2f; style = Paint.Style.STROKE; alpha = 150 }
-        val glow = Paint(grid).apply { strokeWidth = 5f; alpha = 60; maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL) }
-        c.drawLine(0f, horizon, w.toFloat(), horizon, glow)
-        c.drawLine(0f, horizon, w.toFloat(), horizon, grid.apply { color = CYAN; alpha = 220 })
-        grid.color = PINK; grid.alpha = 140
-        var t = 1f
-        while (true) {
-            val gy = horizon + (h - horizon) * (t * t) / 12f
-            if (gy > h) break
-            c.drawLine(0f, gy, w.toFloat(), gy, grid)
-            t += 1f
-        }
-        for (i in -8..8) {
-            val x = cx + i * 70f
-            c.drawLine(cx + i * 6f, horizon, x, h.toFloat(), grid)
+        // Neon orbs flying past, each with a shadow on the floor: that is what makes the floor read as deep.
+        for (o in RetroFloor.orbs(travel)) {
+            val a = (255 * o.fade).toInt()
+            c.drawOval(RectF(o.x - o.r * 1.2f, o.shadowY - o.r * 0.28f, o.x + o.r * 1.2f, o.shadowY + o.r * 0.28f),
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; alpha = a * 6 / 10 })
+            val (light, deep) = if (o.kind == 0) CYAN to VIOLET else YELLOW to ORANGE
+            c.drawCircle(o.x, o.y, o.r, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(o.x - o.r * 0.35f, o.y - o.r * 0.4f, o.r * 1.5f, light, deep, Shader.TileMode.CLAMP)
+                alpha = a
+            })
         }
 
         // Title: chrome gradient letters with a cyan glow, over the sun.
