@@ -384,21 +384,57 @@ object Glasses {
 
     private fun home(note: String? = null) {
         leaveDevices()
-        // A still picture: redrawing it to make it move reached 1 frame a second and moved the selection back to Speak every time.
-        val banner = Retro.banner()
-        show {
-            flexBox(direction = Direction.COLUMN, gap = 6) {
-                // Retro title art floats above the frosted card (its black parts are see-through on the lens).
-                image(bitmap = banner, sizePreset = ImageSize.FILL)
-                flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
-                    text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                    // One row: the glasses shrink every button to its icon, except the selected one.
-                    buttonGroup {
-                        askButtons()
-                        button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
-                        button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
-                            onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
-                    }
+        val s = session
+        if (s != null && flashedFor !== s && !busy && displayUp.value) {
+            flashedFor = s
+            flashTitle(note)
+        } else show(content = homeScreen(note, Retro.banner()))
+    }
+
+    /** The session whose title has already flashed. */
+    private var flashedFor: DeviceSession? = null
+
+    /**
+     * When Gemini opens, its name flashes in three colours, bigger each time, above a menu that works right away; then the
+     * normal picture appears. Every flash replaces the whole screen, which also moves the selection back to the first
+     * button, so there are only three, and slow ones are cut short. Anything else shown (a tap on a button) ends it.
+     */
+    private fun flashTitle(note: String?) {
+        val last = homeScreen(note, Retro.banner())
+        val v = ++screenVersion
+        current = last // what a lens that drops out should come back to
+        scope.launch {
+            val times = mutableListOf<Long>()
+            for (i in 0 until Retro.FLASHES) {
+                val t0 = System.currentTimeMillis()
+                val ok = sendLock.withLock {
+                    val d = display
+                    if (v != screenVersion || d == null || !displayUp.value) return@withLock false
+                    withTimeoutOrNull(FLASH_LIMIT_MS) {
+                        d.sendContent(homeScreen(note, Retro.flash(i))).fold(onSuccess = { true }, onFailure = { _, _ -> false })
+                    } ?: false
+                }
+                times += System.currentTimeMillis() - t0
+                if (!ok) break
+                delay(FLASH_HOLD_MS)
+            }
+            if (v == screenVersion) show(content = last)
+            say("Title flashes: ${times.joinToString { "$it ms" }}")
+        }
+    }
+
+    private fun homeScreen(note: String?, banner: Bitmap): com.meta.wearable.dat.display.views.ContentScope.() -> Unit = {
+        flexBox(direction = Direction.COLUMN, gap = 6) {
+            // Retro title art floats above the frosted card (its black parts are see-through on the lens).
+            image(bitmap = banner, sizePreset = ImageSize.FILL)
+            flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
+                text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                // One row: the glasses shrink every button to its icon, except the selected one.
+                buttonGroup {
+                    askButtons()
+                    button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
+                    button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                        onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                 }
             }
         }
@@ -1452,6 +1488,8 @@ object Glasses {
     /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
     private const val LIVE_QUIET_MS = 45_000L
     private const val START_LIMIT_MS = 10_000L
+    private const val FLASH_LIMIT_MS = 1_500L
+    private const val FLASH_HOLD_MS = 150L
     /** Longest edge of a Live photo: enough to read signs and labels. */
     private const val LIVE_LOOK_EDGE = 1024
     private const val LIVE_MAX_MS = 10 * 60_000L

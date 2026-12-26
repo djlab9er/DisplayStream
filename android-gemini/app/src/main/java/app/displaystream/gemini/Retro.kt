@@ -95,10 +95,35 @@ object Retro {
         bannerCache ?: drawBanner(RetroFloor.STILL).also { bannerCache = it }
     }
 
+    const val FLASHES = 3
+    private val flashCache = arrayOfNulls<Bitmap>(FLASHES)
+
+    /**
+     * The opening flashes: the banner's own scene, standing still, with GEMINI in cyan, pink and yellow, each bigger than the
+     * last. The third is as big as the real title, so that seems to light up in its place. A smaller picture than the
+     * banner (320×100, stretched to the same size), because every flash has to cross Bluetooth, background included.
+     */
+    fun flash(i: Int): Bitmap = synchronized(flashCache) { flashCache[i] ?: drawFlash(i).also { flashCache[i] = it } }
+
+    private fun drawFlash(i: Int): Bitmap {
+        val scene = drawScene(RetroFloor.STILL)
+        val bmp = Bitmap.createScaledBitmap(scene, 320, 100, true).copy(Bitmap.Config.ARGB_8888, true)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bold; textAlign = Paint.Align.CENTER; letterSpacing = 0.12f
+            textSize = floatArrayOf(15f, 24f, 50f * 320 / RetroFloor.W)[i]
+            color = intArrayOf(CYAN, PINK, YELLOW)[i]
+        }
+        // Grows around the middle of the real title.
+        val middle = (46f - 18f) * 320 / RetroFloor.W
+        Canvas(bmp).drawText("GEMINI", 160f, middle - (p.ascent() + p.descent()) / 2, p)
+        return bmp
+    }
+
     /** A glowing pill with the mode name, e.g. "◆ LOOK", on the left of a 480×48 strip (full width so it scales like the banner). */
     fun badge(b: Badge): Bitmap = synchronized(badgeCache) { badgeCache.getOrPut(b) { drawBadge(b) } }
 
-    private fun drawBanner(travel: Float): Bitmap {
+    /** The sunset, the floor and the orbs, without the title. */
+    private fun drawScene(travel: Float): Bitmap {
         val w = RetroFloor.W; val h = RetroFloor.H
         val px = IntArray(w * h) { Color.BLACK }
         RetroFloor.paint(px, travel)
@@ -133,6 +158,14 @@ object Retro {
                 alpha = a
             })
         }
+
+        return bmp
+    }
+
+    private fun drawBanner(travel: Float): Bitmap {
+        val bmp = drawScene(travel)
+        val c = Canvas(bmp)
+        val cx = RetroFloor.W / 2f
 
         // Title: chrome gradient letters with a cyan glow, over the sun.
         val text = "GEMINI"
