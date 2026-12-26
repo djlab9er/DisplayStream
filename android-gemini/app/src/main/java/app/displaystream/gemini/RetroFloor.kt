@@ -4,18 +4,15 @@ import kotlin.math.floor
 
 /**
  * The flying floor of the title banner: a neon checkerboard in perspective, as in arcade games that faked 3D, worked out
- * line by line. Plain maths without Android classes, so it can be tested and previewed on a computer.
+ * line by line. The lens shows one still moment of it; the launcher page (gemini/fly.js) has the moving version.
+ * Plain maths without Android classes, so it can be tested and previewed on a computer.
  */
 object RetroFloor {
     const val W = 480
     const val H = 150
     const val HORIZON = 80
-    /** Tiles flown over per second. */
-    const val SPEED = 4f
-
-    /** How far to move for a frame [ms] after the last one. Never near a whole tile, or the floor would seem to stand still or run backwards. */
-    fun step(ms: Long) = (ms / 1000f * SPEED).coerceIn(0f, 0.45f)
-
+    /** The moment of the flight shown on the lens: a big orb close by, small ones far away. */
+    const val STILL = 8.8f
     private const val CX = W / 2f
     private const val TILE = 92f   // width of a tile at the bottom edge
     private const val DEPTH = 1.5f // tiles between the viewer and the bottom edge

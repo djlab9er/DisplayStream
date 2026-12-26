@@ -32,7 +32,9 @@
   var SEEN = 'pgem.seen';
   var firstVisit = true;
   try { firstVisit = !localStorage.getItem(SEEN); localStorage.setItem(SEEN, '1'); } catch (e) {}
-  function showCode(on) { $('pair').hidden = !on; $('show').hidden = !!on; }
+  function showCode(on) { $('pair').hidden = !on; $('show').hidden = !!on; if ($('title')) $('title').className = on ? 'short' : ''; }
+  // The moving title (fly.js). Optional: starting Gemini must work even if it's missing, e.g. from a half-updated cache.
+  function fly(sec) { if (window.pgFly) window.pgFly.go(sec); }
 
   var code = loadCode();
   $('code').textContent = code;
@@ -115,6 +117,7 @@
   }
   function finish(msg, withCode) {
     var r = run; stop();
+    fly(withCode ? 0 : 6); // keep flying until Gemini takes over the lens
     setStatus(msg);
     if (withCode) showCode(true);
     $('diag').textContent = withCode && r ? why(r) : '';
@@ -128,6 +131,7 @@
     showCode(firstVisit);
     $('diag').textContent = '';
     setStatus('Contacting your phone…');
+    fly(27);
     var at = function (sec, f) { r.timers.push(setTimeout(function () { if (r === run) f(); }, sec * 1000)); };
     at(6, function () { setStatus(r.reached ? 'Looking for your phone…' : 'Connecting…'); });
     at(25, function () {

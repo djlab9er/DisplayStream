@@ -89,10 +89,10 @@ object Retro {
 
     /**
      * Synthwave title: chrome "GEMINI" over a striped sunset sun, above a neon checkerboard floor flying towards the
-     * viewer (480×150). [travel] = how far we have flown, in tiles; drawing it again with a bit more makes it move.
+     * viewer (480×150).
      */
-    fun banner(travel: Float = 0f): Bitmap = synchronized(this) {
-        if (travel == 0f) bannerCache ?: drawBanner(0f).also { bannerCache = it } else drawBanner(travel)
+    fun banner(): Bitmap = bannerCache ?: synchronized(this) {
+        bannerCache ?: drawBanner(RetroFloor.STILL).also { bannerCache = it }
     }
 
     /** A glowing pill with the mode name, e.g. "◆ LOOK", on the left of a 480×48 strip (full width so it scales like the banner). */

@@ -1,6 +1,5 @@
 package app.displaystream.gemini
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,11 +9,6 @@ class RetroFloorTest {
         val b = RetroFloor.orbs(0.5f).last()
         assertTrue(b.r > a.r)
         assertTrue(b.shadowY > a.shadowY)
-    }
-
-    @Test fun slowFramesDontJumpAWholeTile() {
-        assertEquals(0.4f, RetroFloor.step(100), 0.001f)
-        assertTrue(RetroFloor.step(900) < 0.5f)
     }
 
     @Test fun onlyTheFloorIsPainted() {
