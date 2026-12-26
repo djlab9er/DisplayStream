@@ -37,7 +37,7 @@ class KeepAliveService : Service() {
             if (code.isNotEmpty()) {
                 val main = Handler(Looper.getMainLooper())
                 listener = LaunchListener(code, log = { m -> main.post { AppLog.add(m) } }) {
-                    main.post { Glasses.launchFromGlasses() }
+                    main.post { Glasses.launchFromGlasses(fromPage = true) }
                 }.also { it.start() }
             }
         }

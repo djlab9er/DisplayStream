@@ -30,6 +30,10 @@ import com.meta.wearable.dat.display.Display
 import com.meta.wearable.dat.display.addDisplay
 import com.meta.wearable.dat.display.removeDisplay
 import com.meta.wearable.dat.display.types.DisplayState
+import com.meta.wearable.dat.display.types.VideoCodec
+import com.meta.wearable.dat.display.types.VideoPlayerState
+import com.meta.wearable.dat.display.types.VideoSource
+import com.meta.wearable.dat.display.views.VideoPlayer
 import com.meta.wearable.dat.display.views.ActionRole
 import com.meta.wearable.dat.display.views.ButtonStyle
 import com.meta.wearable.dat.display.views.CornerRadius
@@ -192,10 +196,11 @@ object Glasses {
      * If a session is already open, whoever asks can't be seeing Gemini: the glasses can leave our screen without
      * ending the session (seen Dec 25, a while after Live had ended). So start over instead of ignoring them.
      */
-    fun launchFromGlasses() {
+    fun launchFromGlasses(fromPage: Boolean = false) {
         val now = System.currentTimeMillis()
         if (retryJob?.isActive == true || now - lastLaunch < 8000 || now - connectedAt < 8000) return
         lastLaunch = now
+        introSkippedAt = if (fromPage) now else 0L // the launcher page has just shown its own flying title
         if (session == null) {
             say("Glasses launcher: start requested")
             connect()
@@ -336,13 +341,74 @@ object Glasses {
                             val r = restore
                             restore = null
                             val pend = answerPending
-                            if (pend != null && !answerShown) answer(pend) else if (c != null) show(content = c) else if (r != null) answer(r) else home()
+                            if (pend != null && !answerShown) answer(pend) else if (c != null) show(content = c) else if (r != null) answer(r) else opening(s)
                         }
                     }
                 }
             },
             onFailure = { e, _ -> say("Could not add display: ${e.description}") },
         )
+    }
+
+    /** When the launcher page last asked for a start; 0 if something else did. */
+    private var introSkippedAt = 0L
+    /** The session that has already had its intro. */
+    private var introFor: DeviceSession? = null
+    /** The clip failed or was too slow; don't make anyone wait for it again until the app restarts. */
+    private var introOff = false
+
+    /** The first screen of a session: a short clip of the flying title, then home. */
+    private fun opening(s: DeviceSession) {
+        if (introOff || introFor === s || busy || System.currentTimeMillis() - introSkippedAt < 30_000) { home(); return }
+        introFor = s
+        scope.launch {
+            try { intro() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { introOff = true; say("Intro failed: ${e.message}") }
+            if (session === s && current == null) home()
+        }
+    }
+
+    /**
+     * Meta's display toolkit can only show motion as a video that fills the whole screen (no buttons next to it),
+     * at most 400 pixels a side and 70,000 in total. Returns when it has played, failed or taken too long.
+     */
+    private suspend fun intro() {
+        val d = display ?: return
+        val t0 = System.currentTimeMillis()
+        fun at() = "${(System.currentTimeMillis() - t0) / 100 / 10.0} s"
+        val player = VideoPlayer(source = VideoSource.Url(INTRO_URL), codec = VideoCodec.MP4)
+        val playing = CompletableDeferred<Boolean>()
+        val done = CompletableDeferred<String>()
+        val jobs = listOf(
+            scope.launch {
+                player.state.collect { st ->
+                    say("Intro: $st at ${at()}")
+                    if (st == VideoPlayerState.PLAYING) playing.complete(true)
+                    if (st == VideoPlayerState.ENDED) { playing.complete(true); done.complete("") }
+                }
+            },
+            scope.launch {
+                player.error.collect { e -> if (e != null) { done.complete("error $e"); playing.complete(false) } }
+            },
+        )
+        try {
+            val sent = sendLock.withLock {
+                withTimeoutOrNull(INTRO_WAIT_MS) {
+                    d.sendContent { video(player = player) }.fold(
+                        onSuccess = { player.play(); "" },
+                        onFailure = { e, _ -> "not shown: ${e.description}" },
+                    )
+                } ?: "not shown in time"
+            }
+            val problem = when {
+                sent.isNotEmpty() -> sent
+                withTimeoutOrNull(INTRO_WAIT_MS) { playing.await() } == null -> "didn't start in time"
+                else -> withTimeoutOrNull(INTRO_MAX_MS) { done.await() } ?: "didn't end in time"
+            }
+            if (problem.isNotEmpty()) { introOff = true; say("Intro: $problem, skipping it from now on") }
+        } finally {
+            jobs.forEach { it.cancel() }
+        }
     }
 
     private val sendLock = Mutex()
@@ -1452,6 +1518,10 @@ object Glasses {
     /** Live costs money per minute on a paid key (silence too), so it ends by itself. */
     private const val LIVE_QUIET_MS = 45_000L
     private const val START_LIMIT_MS = 10_000L
+    private const val INTRO_URL = "https://djlab9er.github.io/DisplayStream/gemini/intro.mp4"
+    /** The longest wait for the clip to appear, and for it (2.6 s) to finish. */
+    private const val INTRO_WAIT_MS = 4_000L
+    private const val INTRO_MAX_MS = 6_000L
     /** Longest edge of a Live photo: enough to read signs and labels. */
     private const val LIVE_LOOK_EDGE = 1024
     private const val LIVE_MAX_MS = 10 * 60_000L
