@@ -95,6 +95,28 @@ object Retro {
         bannerCache ?: drawBanner(RetroFloor.STILL).also { bannerCache = it }
     }
 
+    const val FLASHES = 3
+    private val flashCache = arrayOfNulls<Bitmap>(FLASHES)
+
+    /**
+     * The title on its own for the opening flashes: cyan, pink, yellow, each bigger than the last. Same shape as the banner,
+     * so the menu below doesn't move, but plain and small (320×100): the picture has to cross Bluetooth quickly.
+     */
+    fun flash(i: Int): Bitmap = synchronized(flashCache) { flashCache[i] ?: drawFlash(i).also { flashCache[i] = it } }
+
+    private fun drawFlash(i: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(320, 100, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.BLACK)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bold; textAlign = Paint.Align.CENTER; letterSpacing = 0.08f
+            textSize = floatArrayOf(26f, 44f, 66f)[i]
+            color = intArrayOf(CYAN, PINK, YELLOW)[i]
+        }
+        c.drawText("GEMINI", 160f, 50f - (p.ascent() + p.descent()) / 2, p)
+        return bmp
+    }
+
     /** A glowing pill with the mode name, e.g. "◆ LOOK", on the left of a 480×48 strip (full width so it scales like the banner). */
     fun badge(b: Badge): Bitmap = synchronized(badgeCache) { badgeCache.getOrPut(b) { drawBadge(b) } }
 
