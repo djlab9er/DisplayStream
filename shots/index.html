@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0714">
+  <title>Lens Shots</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="shots.css">
+</head>
+<body>
+  <main>
+    <h1>Lens Shots</h1>
+    <p id="lead">Turns a display recording into screenshots of your lens. The video stays on this phone.</p>
+    <label class="big" id="pick" for="file">Choose a recording</label>
+    <input type="file" id="file" accept="video/*">
+    <p id="status" role="status" aria-live="polite"></p>
+    <progress id="bar" max="1" value="0" hidden></progress>
+
+    <section id="work" hidden>
+      <div class="view"><canvas id="view" width="600" height="600" aria-label="The chosen moment"></canvas></div>
+      <label class="line" for="seek"><span>Moment</span><output id="time">0.0 s</output></label>
+      <input type="range" id="seek" min="0" max="1" step="0.0333" value="0">
+      <div class="row">
+        <button type="button" id="back" aria-label="Back one tenth of a second">◀</button>
+        <button type="button" id="add">Add this moment</button>
+        <button type="button" id="fwd" aria-label="Forward one tenth of a second">▶</button>
+      </div>
+      <label class="line check"><input type="checkbox" id="full"> <span>Whole picture, not just the lens</span></label>
+
+      <h2 id="count"></h2>
+      <p class="hint" id="hint">Tap a shot to include it or leave it out.</p>
+      <ol id="shots"></ol>
+    </section>
+  </main>
+  <footer id="actions" hidden>
+    <button type="button" id="sheet" class="main">Share as one picture</button>
+    <button type="button" id="save">Save</button>
+  </footer>
+  <video id="video" muted playsinline preload="auto"></video>
+  <script src="shots.js"></script>
+</body>
+</html>
