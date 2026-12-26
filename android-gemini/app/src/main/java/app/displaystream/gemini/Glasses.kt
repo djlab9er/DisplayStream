@@ -145,6 +145,8 @@ object Glasses {
     private val links = mutableMapOf<DeviceIdentifier, String>()
 
     /** Logs whenever the Meta AI app reports a change in the glasses' link, so "no eligible device" can be explained. */
+    private val linkLogged = mutableMapOf<DeviceIdentifier, String>()
+
     fun watchDevices() {
         if (devicesWatched) return
         devicesWatched = true
@@ -156,9 +158,13 @@ object Glasses {
                     jobs.getOrPut(id) {
                         scope.launch {
                             Wearables.devicesMetadata[id]?.collect { d ->
+                                // A battery that charges or drains would fill the log: only every 10%, and when it gets low.
+                                val step = d.batteryLevel.let { if (it <= 15) it / 5 * 5 else it / 10 * 10 }
+                                val key = "${d.linkState} ${d.compatibility} ${d.thermalLevel} $step"
                                 val line = "${d.linkState}" + (if (d.isDisplayCapable()) "" else ", no display") +
                                     ", ${d.compatibility}, battery ${d.batteryLevel}%, heat ${d.thermalLevel}"
-                                if (links[id] != line) { links[id] = line; say("Glasses: $line") }
+                                links[id] = line
+                                if (linkLogged[id] != key) { linkLogged[id] = key; say("Glasses: $line") }
                             }
                         }
                     }
@@ -217,6 +223,7 @@ object Glasses {
         homeLightId = null
         session = null; display = null; current = null; busy = false; standaloneOk = null; sessionScope = null
         displayUp.value = false
+        loggedName = ""
         mark(Link.OFF)
     }
 
@@ -353,13 +360,17 @@ object Glasses {
     private var answerPending: Answer? = null
     private val shutter by lazy { android.media.MediaActionSound().apply { load(android.media.MediaActionSound.SHUTTER_CLICK) } }
     private var screenVersion = 0
+    /** What the lens is meant to show, in words, so the log says it without a screenshot. */
+    private var currentName = "home"
+    private var loggedName = ""
 
     /**
      * Puts a screen on the lens. Sends go one at a time and a screen that has already been replaced is skipped,
      * so a slow "THINKING…" can never land on top of the answer.
      */
-    private fun show(isAnswer: Boolean = false, content: com.meta.wearable.dat.display.views.ContentScope.() -> Unit) {
+    private fun show(name: String = currentName, isAnswer: Boolean = false, content: com.meta.wearable.dat.display.views.ContentScope.() -> Unit) {
         current = content
+        currentName = name
         val v = ++screenVersion
         scope.launch {
             sendLock.withLock {
@@ -368,8 +379,11 @@ object Glasses {
                 if (!displayUp.value) return@withLock
                 val d = display ?: return@withLock
                 d.sendContent(content).fold(
-                    onSuccess = { if (isAnswer && v == screenVersion) { answerShown = true; answerPending = null } },
-                    onFailure = { e, _ -> say("Display send failed: ${e.description}") },
+                    onSuccess = {
+                        if (isAnswer && v == screenVersion) { answerShown = true; answerPending = null }
+                        if (name != loggedName) { loggedName = name; say("On the lens: $name") }
+                    },
+                    onFailure = { e, _ -> say("Display send failed ($name): ${e.description}") },
                 )
             }
         }
@@ -388,7 +402,7 @@ object Glasses {
         if (s != null && flashedFor !== s && !busy && displayUp.value) {
             flashedFor = s
             flashTitle(note)
-        } else show(content = homeScreen(note, Retro.banner()))
+        } else show(homeName(note), content = homeScreen(note, Retro.banner()))
     }
 
     /** The session whose title has already flashed. */
@@ -418,10 +432,12 @@ object Glasses {
                 if (!ok) break
                 delay(FLASH_HOLD_MS)
             }
-            if (v == screenVersion) show(content = last)
+            if (v == screenVersion) show(homeName(note), content = last)
             say("Title flashes: ${times.joinToString { "$it ms" }}")
         }
     }
+
+    private fun homeName(note: String?) = if (note == null) "home" else "home, note: ${note.take(80)}"
 
     private fun homeScreen(note: String?, banner: Bitmap): com.meta.wearable.dat.display.views.ContentScope.() -> Unit = {
         flexBox(direction = Direction.COLUMN, gap = 6) {
@@ -499,7 +515,7 @@ object Glasses {
         homePage = v.page
         val note = homeNote
         val badge = Retro.badge(Retro.Badge.DEVICES)
-        show {
+        show("devices, page ${homePage + 1}" + (note?.let { ", note: ${it.take(80)}" } ?: "")) {
             flexBox(direction = Direction.COLUMN, gap = 6) {
             image(bitmap = badge, sizePreset = ImageSize.FILL)
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
@@ -625,7 +641,7 @@ object Glasses {
             else -> "On"
         }
         val colors = colorsFor(d)
-        show {
+        show("light: ${d.name}") {
             flexBox(direction = Direction.COLUMN, gap = 6) {
             image(bitmap = badge, sizePreset = ImageSize.FILL)
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 20, background = FlexBoxBackground.CARD) {
@@ -760,7 +776,7 @@ object Glasses {
             title.startsWith("THINKING") -> IconName.STAR_CIRCLE_TRIANGLE_AI
             else -> IconName.SMART_GLASSES
         }
-        show {
+        show("status: ${title.take(60)}") {
             flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
                 header(icon, title)
                 if (sub != null) text(sub, style = TextStyle.BODY, color = TextColor.SECONDARY)
@@ -785,7 +801,7 @@ object Glasses {
     private fun answer(a: Answer) {
         answerShown = false; answerPending = a
         val badge = Retro.badge(Retro.badgeFor(lastMode))
-        show(isAnswer = true, content = {
+        show("answer: ${a.headline.take(60)}", isAnswer = true, content = {
         flexBox(direction = Direction.COLUMN, gap = 6) {
         image(bitmap = badge, sizePreset = ImageSize.FILL)
         flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
@@ -833,7 +849,7 @@ object Glasses {
         val n = pics.size
         val p = pics[((i % n) + n) % n]
         say("Showing picture ${(i % n) + 1}/$n: ${p.label} (${p.bitmap.width}x${p.bitmap.height})")
-        show {
+        show("picture ${((i % n) + n) % n + 1} of $n") {
             flexBox(direction = Direction.COLUMN, gap = 8, padding = 16, background = FlexBoxBackground.CARD) {
                 image(bitmap = p.bitmap, sizePreset = ImageSize.FILL, cornerRadius = CornerRadius.MEDIUM)
                 text("${p.label}  ${(i % n) + 1}/$n", style = TextStyle.BODY)
@@ -949,7 +965,8 @@ object Glasses {
     /** Text only, like the other status screens: the mic is on, and pictures are hard on the link then. */
     private fun liveScreen(title: String, you: String, gemini: String) {
         fun tail(t: String, n: Int) = if (t.length <= n) t else "…" + t.takeLast(n).substringAfter(' ')
-        show {
+        // LISTENING and GEMINI alternate all the time; only the unusual ones are worth a line in the log.
+        show(if (title.startsWith("LISTENING") || title == "GEMINI") "Live" else "Live, $title") {
             flexBox(direction = Direction.COLUMN, gap = 12, padding = 24, background = FlexBoxBackground.CARD) {
                 header(IconName.THREE_DOT_SPEECH_BUBBLE, title)
                 if (you.isNotEmpty()) text(tail(you, 80), style = TextStyle.BODY, color = TextColor.SECONDARY)
