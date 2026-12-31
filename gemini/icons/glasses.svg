@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Monochrome mask: only the shape (alpha) matters. Glasses with a sound wave in one lens. -->
+  <path fill-rule="evenodd" d="M12 19h11a8 8 0 0 1 8 7.5h2A8 8 0 0 1 41 19h11a8 8 0 0 1 8 8v11a8 8 0 0 1-8 8H41a8 8 0 0 1-8-8v-6.5h-2V38a8 8 0 0 1-8 8H12a8 8 0 0 1-8-8V27a8 8 0 0 1 8-8zm0 5a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3V27a3 3 0 0 0-3-3zm29 0a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3V27a3 3 0 0 0-3-3z"/>
+  <circle cx="17.5" cy="32.5" r="3.5"/>
+  <rect x="41" y="30" width="2.8" height="5" rx="1.4"/><rect x="45.1" y="27.5" width="2.8" height="10" rx="1.4"/><rect x="49.2" y="30" width="2.8" height="5" rx="1.4"/>
+</svg>

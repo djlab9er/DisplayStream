@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Gemini Live",
+  "description": "Go straight to a live conversation with Gemini.",
+  "appearance": {
+    "theme_color": "#0F8FA8",
+    "icon": {
+      "src": "../icons/live.svg",
+      "type": "monochrome"
+    }
+  }
+}

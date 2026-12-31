@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Monochrome mask: only the shape (alpha) matters. Speech bubble with a sound wave. -->
+  <path fill-rule="evenodd" d="M16 9h32a9 9 0 0 1 9 9v20a9 9 0 0 1-9 9H33L21 57V47h-5a9 9 0 0 1-9-9V18a9 9 0 0 1 9-9zm0 5a4 4 0 0 0-4 4v20a4 4 0 0 0 4 4h10v5l6-5h16a4 4 0 0 0 4-4V18a4 4 0 0 0-4-4z"/>
+  <rect x="18" y="24" width="4" height="8" rx="2"/><rect x="24.5" y="20" width="4" height="16" rx="2"/><rect x="31" y="23" width="4" height="10" rx="2"/><rect x="37.5" y="19" width="4" height="18" rx="2"/><rect x="44" y="24" width="4" height="8" rx="2"/>
+</svg>
