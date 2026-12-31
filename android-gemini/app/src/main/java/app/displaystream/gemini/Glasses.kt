@@ -1062,7 +1062,7 @@ object Glasses {
                 heard = text; heardAt = now; sent = text; sentAt = now
                 if (LiveWords.isStop(text)) { t.hush(); say("Heard: ${text.take(60)} (stopping)"); return }
                 turns++
-                say("Heard: ${text.take(60)}")
+                say("Heard: ${text.take(300)}")
                 t.hush()
                 t.say(text)
                 // Clearly about what they see: start the camera now. Gemini asks for the photo about 2 s later and gets this one.

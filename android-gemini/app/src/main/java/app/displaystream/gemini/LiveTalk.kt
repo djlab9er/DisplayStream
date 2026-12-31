@@ -235,7 +235,11 @@ class LiveTalk(
                     onText(fromUser[id] == true, w.toString().trim())
                 }
             }
-            "output.transcript.stop" -> { fromUser.remove(id); words.remove(id) }
+            "output.transcript.stop" -> {
+                val gemini = fromUser.remove(id) != true
+                val w = words.remove(id)?.toString()?.trim().orEmpty()
+                if (gemini && w.isNotEmpty()) log("Gemini said: ${w.take(300)}")
+            }
             "function_call" -> call(e)
             "error" -> finish("Google: " + (e.optJSONObject("error")?.optString("message") ?: raw).take(200))
             "interaction.completed", "interaction.cancelled", "interaction.requires_reconnection" -> finish(type)

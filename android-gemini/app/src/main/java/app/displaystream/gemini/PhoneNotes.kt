@@ -58,8 +58,9 @@ object PhoneNotes {
         val text = args.optString("text").trim().take(3000)
         val given = Links.safe(args.optString("url"))
         val words = args.optString("search").trim().ifEmpty { if (args.optString("url").isNotBlank()) title else "" }
-        val works = given != null && exists(given)
-        val url = if (works) given else words.takeIf { it.isNotEmpty() }?.let { Links.search(it) } ?: given?.let { Links.search(title) }
+        val found = given?.let { resolve(it) }
+        val works = found != null
+        val url = if (works) found else words.takeIf { it.isNotEmpty() }?.let { Links.search(it) } ?: given?.let { Links.search(title) }
         val note = synchronized(this@PhoneNotes) {
             val old = all()
             Note((old.maxOfOrNull { it.id } ?: 1000) + 1, System.currentTimeMillis(), title, text, url).also { save((listOf(it) + old).take(MAX)) }
@@ -71,11 +72,18 @@ object PhoneNotes {
         false to JSONObject().put("sent", kind).put("where", if (shown) "phone notification" else "list in the Gemini Glasses app, because notifications are off")
     }
 
-    /** False only if the page clearly isn't there. Many shops refuse such checks, and that says nothing about the page. */
-    private fun exists(url: String): Boolean = try {
+    /**
+     * The page's own address, or null only if the page clearly isn't there. Many shops refuse such checks, and that says
+     * nothing about the page. Google search hands out temporary redirect addresses, so those are swapped for where they lead.
+     */
+    private fun resolve(url: String): String? = try {
         http.newCall(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android) GeminiGlasses").build())
-            .execute().use { it.code != 404 && it.code != 410 }
-    } catch (e: java.net.UnknownHostException) { false } catch (e: java.io.IOException) { true }
+            .execute().use {
+                if (it.code == 404 || it.code == 410) null
+                else if (url.contains("/grounding-api-redirect/")) Links.safe(it.request.url.toString()) ?: url
+                else url
+            }
+    } catch (e: java.net.UnknownHostException) { null } catch (e: java.io.IOException) { url }
 
     private fun open(n: Note): PendingIntent {
         val i = if (n.url != null) Intent(Intent.ACTION_VIEW, Uri.parse(n.url)) else Intent(app, MainActivity::class.java)
