@@ -52,7 +52,7 @@ object VoiceLaunch {
                                 if (inv is LaunchApp) {
                                     log("Hey Meta: start received")
                                     if (!inv.responseHandle.sendSuccess(null)) log("Hey Meta: reply to Meta AI didn't go through")
-                                    Glasses.launchFromGlasses()
+                                    Glasses.launchFromGlasses(live = Glasses.voiceOpensLive())
                                 } else {
                                     log("Hey Meta: unsupported request ${inv::class.simpleName}")
                                 }

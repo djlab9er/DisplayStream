@@ -24,7 +24,7 @@ class LaunchListener(
     code: String,
     private val log: (String) -> Unit,
     relays: Map<String, String> = RELAYS,
-    private val onLaunch: () -> Unit,
+    private val onLaunch: (live: Boolean) -> Unit,
 ) {
     private val words = LaunchWords(code)
     private val client = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
@@ -69,7 +69,7 @@ class LaunchListener(
                 link.send(Mqtt.publish(words.okTopic, words.ok(ask.id)))
                 if (!seen.add(ask.id)) return
                 if (seen.size > 50) seen.remove(seen.first())
-                onLaunch()
+                onLaunch(ask.live)
             }
             is LaunchWords.Ask.WrongTime -> if (seen.add(text)) log("Glasses launcher: ignored a request whose clock is off by ${ask.offBySec} s")
             LaunchWords.Ask.NotOurs -> {}

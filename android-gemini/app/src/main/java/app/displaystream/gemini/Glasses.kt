@@ -92,6 +92,8 @@ object Glasses {
     var apiKey: () -> String = { "" }
     var model: () -> String = { "" }
     var speechRate: () -> Float = { 0.8f }
+    /** Phone setting: "Hey Meta, start Gemini" goes straight to Live instead of the menu. */
+    var voiceOpensLive: () -> Boolean = { false }
     val active: Boolean get() = session != null
 
     /** Link state for the phone screen; [onStatus] is called on the main thread when it changes. */
@@ -198,12 +200,13 @@ object Glasses {
      * If a session is already open, whoever asks can't be seeing Gemini: the glasses can leave our screen without
      * ending the session (seen Dec 25, a while after Live had ended). So start over instead of ignoring them.
      */
-    fun launchFromGlasses() {
+    fun launchFromGlasses(live: Boolean = false) {
         val now = System.currentTimeMillis()
         if (retryJob?.isActive == true || now - lastLaunch < 8000 || now - connectedAt < 8000) return
         lastLaunch = now
+        liveWantedAt = if (live) now else 0L
         if (session == null) {
-            say("Glasses launcher: start requested")
+            say("Glasses launcher: start requested${if (live) ", straight to Live" else ""}")
             connect()
             return
         }
@@ -212,6 +215,9 @@ object Glasses {
         // Give the glasses a moment to close the old session.
         retryJob = scope.launch { delay(1200); if (session == null) connect(1) }
     }
+
+    /** When someone asked to skip the menu; 0 = nobody. Forgotten after a while, so it can't surprise a later start. */
+    private var liveWantedAt = 0L
 
     /** When the current (or last) session was asked for. */
     private var connectedAt = 0L
@@ -343,7 +349,9 @@ object Glasses {
                             val r = restore
                             restore = null
                             val pend = answerPending
-                            if (pend != null && !answerShown) answer(pend) else if (c != null) show(content = c) else if (r != null) answer(r) else home()
+                            if (pend != null && !answerShown) answer(pend) else if (c != null) show(content = c) else if (r != null) answer(r)
+                            else if (System.currentTimeMillis() - liveWantedAt < 40_000 && !busy) { liveWantedAt = 0L; startLive() }
+                            else home()
                         }
                     }
                 }

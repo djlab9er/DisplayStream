@@ -24,6 +24,7 @@ class App : Application() {
         HomeWake.init(this)
         Glasses.apiKey = { prefs.getString("key", "") ?: "" }
         Glasses.model = { prefs.getString("model", "") ?: "" }
+        Glasses.voiceOpensLive = { prefs.getBoolean("voiceLive", false) }
         Glasses.speechRate = { prefs.getString("rate", "")?.toFloatOrNull()?.coerceIn(0.4f, 2f) ?: 0.8f }
     }
 
