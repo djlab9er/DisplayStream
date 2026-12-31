@@ -47,8 +47,11 @@ class KeepAliveService : Service() {
     override fun onDestroy() { listener?.stop(); super.onDestroy() }
 
     companion object {
-        fun launcherCode(c: Context): String =
-            c.getSharedPreferences("gg", Context.MODE_PRIVATE).getString("launch", "")?.trim().orEmpty()
+        /** The saved codes of the Gemini and Gemini Live web apps, separated by a space; empty if there are none. */
+        fun launcherCode(c: Context): String {
+            val p = c.getSharedPreferences("gg", Context.MODE_PRIVATE)
+            return listOf("launch", "launchLive").map { p.getString(it, "")?.trim().orEmpty() }.filter { it.length == 8 }.joinToString(" ")
+        }
 
         fun start(c: Context) { c.startForegroundService(Intent(c, KeepAliveService::class.java)) }
 

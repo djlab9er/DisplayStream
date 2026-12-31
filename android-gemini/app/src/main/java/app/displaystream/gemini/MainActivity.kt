@@ -276,29 +276,33 @@ class MainActivity : AppCompatActivity() {
 
         // ----- Open from the glasses (launcher code) -----
         launchState = label("", 13f, MUTED)
-        val launch = field("8-letter code", prefs.getString("launch", "").orEmpty(), mono = true).apply {
+        fun codeField(pref: String, what: String) = field("8-letter code", prefs.getString(pref, "").orEmpty(), mono = true).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             filters = arrayOf(InputFilter.AllCaps(), InputFilter.LengthFilter(8))
             letterSpacing = 0.2f
             textSize = 20f
             onChanged { c ->
                 // Only a complete code (or none) changes anything, so typing doesn't restart the listener per letter.
-                if (c.length == 8 && c != prefs.getString("launch", "")) {
-                    prefs.edit().putString("launch", c).apply()
+                if (c.length == 8 && c != prefs.getString(pref, "")) {
+                    prefs.edit().putString(pref, c).apply()
                     KeepAliveService.start(this@MainActivity)
-                    AppLog.add("Launcher on: waiting for the glasses app")
-                } else if (c.isEmpty() && !prefs.getString("launch", "").isNullOrEmpty()) {
-                    prefs.edit().putString("launch", "").apply()
-                    if (!Glasses.active) KeepAliveService.stopAll(this@MainActivity)
-                    AppLog.add("Launcher off")
+                    AppLog.add("$what icon: code saved, waiting for the glasses")
+                } else if (c.isEmpty() && !prefs.getString(pref, "").isNullOrEmpty()) {
+                    prefs.edit().putString(pref, "").apply()
+                    if (KeepAliveService.launcherCode(this@MainActivity).isNotEmpty() || Glasses.active) KeepAliveService.start(this@MainActivity)
+                    else KeepAliveService.stopAll(this@MainActivity)
+                    AppLog.add("$what icon: off")
                 }
                 renderLauncher(c)
             }
         }
         val launcher = card(
-            label("Open the Gemini web app on your glasses and type the code it shows. After that, opening it on the glasses starts Gemini here.", 14f, MUTED),
+            label("Open the web app on your glasses and type the code it shows. After that, opening it on the glasses starts Gemini here. Each app has its own code.", 14f, MUTED),
         ).apply {
-            addView(launch, lp(12))
+            addView(label("Gemini (menu)", 14f, TEXT, bold = true), lp(14))
+            addView(codeField("launch", "Gemini"), lp(6))
+            addView(label("Gemini Live", 14f, TEXT, bold = true), lp(14))
+            addView(codeField("launchLive", "Gemini Live"), lp(6))
             addView(launchState, lp(8))
             addView(android.widget.Switch(this@MainActivity).apply {
                 text = "\"Hey Meta, start Gemini\" opens Live"
@@ -310,9 +314,9 @@ class MainActivity : AppCompatActivity() {
             }, lp(16))
             addView(label("Off: it opens the menu. The Gemini Live web app always opens Live, the Gemini one always the menu.", 13f, MUTED), lp(4))
         }
-        renderLauncher(prefs.getString("launch", "").orEmpty())
+        renderLauncher("")
         // If a launcher code is saved, make sure the listener is running whenever the app is opened.
-        if (prefs.getString("launch", "").orEmpty().length == 8) KeepAliveService.start(this)
+        if (KeepAliveService.launcherCode(this).isNotEmpty()) KeepAliveService.start(this)
 
         // ----- One-time setup and updates -----
         val setup = card(
@@ -526,11 +530,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
-    private fun renderLauncher(code: String) {
-        val on = code.length == 8
+    /** [typed] = what is in the field being edited right now. */
+    private fun renderLauncher(typed: String) {
+        val n = KeepAliveService.launcherCode(this).split(" ").count { it.isNotEmpty() }
+        val on = n > 0 && typed.length in listOf(0, 8)
         launchState.text = when {
-            on -> "● Listening for your glasses"
-            code.isEmpty() -> "Off. Leave empty if you only use the Connect button."
+            on -> if (n > 1) "● Listening for both icons" else "● Listening for one icon"
+            typed.isEmpty() -> "Off. Leave empty if you only use the Connect button."
             else -> "Enter all 8 characters"
         }
         launchState.setTextColor(if (on) GREEN else MUTED)
