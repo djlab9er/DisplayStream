@@ -437,7 +437,7 @@ object Glasses {
                     } ?: false
                 }
                 times += System.currentTimeMillis() - t0
-                if (!ok) break
+                if (!ok || times.last() > SLOW_FLASH_MS) break // a slow link: get to the real menu instead
                 delay(FLASH_HOLD_MS)
             }
             if (v == screenVersion) show(homeName(note), content = last)
@@ -1026,6 +1026,8 @@ object Glasses {
                                     lookedAt.set(System.currentTimeMillis()); looks.decrementAndGet(); inLook.set(false)
                                 }
                             }
+                        } else if (name == PhoneNotes.FUNCTION) {
+                            PhoneNotes.send(args)
                         } else {
                             homeCalls.incrementAndGet()
                             try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
@@ -1060,7 +1062,7 @@ object Glasses {
                 heard = text; heardAt = now; sent = text; sentAt = now
                 if (LiveWords.isStop(text)) { t.hush(); say("Heard: ${text.take(60)} (stopping)"); return }
                 turns++
-                say("Heard: ${text.take(60)}")
+                say("Heard: ${text.take(300)}")
                 t.hush()
                 t.say(text)
                 // Clearly about what they see: start the camera now. Gemini asks for the photo about 2 s later and gets this one.
@@ -1516,6 +1518,7 @@ object Glasses {
     private const val START_LIMIT_MS = 10_000L
     private const val FLASH_LIMIT_MS = 1_500L
     private const val FLASH_HOLD_MS = 150L
+    private const val SLOW_FLASH_MS = 700L
     /** Longest edge of a Live photo: enough to read signs and labels. */
     private const val LIVE_LOOK_EDGE = 1024
     private const val LIVE_MAX_MS = 10 * 60_000L
