@@ -300,6 +300,15 @@ class MainActivity : AppCompatActivity() {
         ).apply {
             addView(launch, lp(12))
             addView(launchState, lp(8))
+            addView(android.widget.Switch(this@MainActivity).apply {
+                text = "\"Hey Meta, start Gemini\" opens Live"
+                textSize = 16f
+                setTextColor(TEXT)
+                minHeight = dp(48)
+                isChecked = prefs.getBoolean("voiceLive", false)
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("voiceLive", on).apply() }
+            }, lp(16))
+            addView(label("Off: it opens the menu. The Gemini Live web app always opens Live, the Gemini one always the menu.", 13f, MUTED), lp(4))
         }
         renderLauncher(prefs.getString("launch", "").orEmpty())
         // If a launcher code is saved, make sure the listener is running whenever the app is opened.
@@ -385,7 +394,7 @@ class MainActivity : AppCompatActivity() {
         if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         AppLog.add("Hey Meta: opened the app")
         KeepAliveService.start(this)
-        Glasses.launchFromGlasses()
+        Glasses.launchFromGlasses(live = Glasses.voiceOpensLive())
     }
 
     override fun onStart() {

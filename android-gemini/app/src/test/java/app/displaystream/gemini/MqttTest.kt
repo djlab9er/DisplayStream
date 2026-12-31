@@ -28,6 +28,10 @@ class MqttTest {
         val w = LaunchWords("ABCD2345")
         val ask = w.request(1000, "abcdefgh12")
         assertEquals("abcdefgh12", (w.read(ask, 1060) as LaunchWords.Ask.Go).id)
+        assertFalse((w.read(ask, 1000) as LaunchWords.Ask.Go).live)
+        val live = w.request(1000, "abcdefgh12", live = true)
+        assertTrue((w.read(live, 1000) as LaunchWords.Ask.Go).live)
+        assertEquals(LaunchWords.Ask.NotOurs, w.read(live.replace("live", "go"), 1000)) // can't be turned into the other
         assertTrue(w.read(ask, 1000 + 181) is LaunchWords.Ask.WrongTime)
         assertTrue(w.read(ask, 1000 - 181) is LaunchWords.Ask.WrongTime)
         assertEquals(LaunchWords.Ask.NotOurs, LaunchWords("ABCD2346").read(ask, 1000))

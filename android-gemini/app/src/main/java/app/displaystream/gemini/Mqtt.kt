@@ -85,22 +85,22 @@ class LaunchWords(private val code: String) {
     val okTopic = "$topic/ok"
 
     sealed interface Ask {
-        /** A genuine request; [id] is the same when the page repeats it or sends it over both relays. */
-        class Go(val id: String) : Ask
+        /** A genuine request; [id] is the same when the page repeats it or sends it over both relays. [live] = skip the menu, open Live. */
+        class Go(val id: String, val live: Boolean) : Ask
         class WrongTime(val offBySec: Long) : Ask
         data object NotOurs : Ask
     }
 
-    fun request(nowSec: Long, id: String) = "go.$nowSec.$id".let { "$it.${sign(it)}" }
+    fun request(nowSec: Long, id: String, live: Boolean = false) = "${if (live) "live" else "go"}.$nowSec.$id".let { "$it.${sign(it)}" }
     fun ok(id: String) = "ok.$id".let { "$it.${sign(it)}" }
 
     fun read(text: String, nowSec: Long): Ask {
         val p = text.split(".")
-        if (p.size != 4 || p[0] != "go" || p[2].length !in 8..40) return Ask.NotOurs
+        if (p.size != 4 || p[0] !in listOf("go", "live") || p[2].length !in 8..40) return Ask.NotOurs
         val t = p[1].toLongOrNull() ?: return Ask.NotOurs
-        if (!MessageDigest.isEqual(sign("go.${p[1]}.${p[2]}").toByteArray(), p[3].toByteArray())) return Ask.NotOurs
+        if (!MessageDigest.isEqual(sign("${p[0]}.${p[1]}.${p[2]}").toByteArray(), p[3].toByteArray())) return Ask.NotOurs
         val off = nowSec - t
-        return if (off in -MAX_AGE..MAX_AGE) Ask.Go(p[2]) else Ask.WrongTime(off)
+        return if (off in -MAX_AGE..MAX_AGE) Ask.Go(p[2], live = p[0] == "live") else Ask.WrongTime(off)
     }
 
     private fun sign(s: String): String {
