@@ -9,7 +9,9 @@
   // Keep in step with RELAYS in LaunchListener.kt.
   var RELAYS = window.PGEM_RELAYS || { emqx: 'wss://broker.emqx.io:8084/mqtt', hivemq: 'wss://broker.hivemq.com:8884/mqtt' };
   var ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  var KEY = 'pgem.code';
+  var KEY = 'pgem.code'; // shared by both pages: same site, same storage, so one code in the phone app is enough
+  var LIVE = !!window.PGEM_LIVE; // live.html: skip the menu and open the Live conversation
+  var WHAT = LIVE ? 'Live' : 'Gemini';
   var $ = function (id) { return document.getElementById(id); };
 
   function makeCode() {
@@ -103,7 +105,7 @@
           ask(); beat = setInterval(ask, 2500);
         } else if (type === 3) {
           var n = (body[0] << 8) | body[1];
-          if (new TextDecoder().decode(body.slice(2 + n)) === r.ok) finish('Starting Gemini… it will appear in a moment.', false);
+          if (new TextDecoder().decode(body.slice(2 + n)) === r.ok) finish('Starting ' + WHAT + '… it will appear in a moment.', false);
         }
       });
     };
@@ -137,10 +139,10 @@
     at(25, function () {
       if (r.reached) { finish('Your phone isn\'t answering. Open the Gemini Glasses app on it, then try again.' + VOICE, true); return; }
       online().then(function (yes) {
-        if (r === run) finish((yes ? 'Can\'t reach the launch service.' : 'The glasses have no internet right now.') + ' Tap Start Gemini to try again.' + VOICE, true);
+        if (r === run) finish((yes ? 'Can\'t reach the launch service.' : 'The glasses have no internet right now.') + ' Tap Start ' + WHAT + ' to try again.' + VOICE, true);
       });
     });
-    var ask = 'go.' + Math.floor(Date.now() / 1000) + '.' + r.id;
+    var ask = (LIVE ? 'live.' : 'go.') + Math.floor(Date.now() / 1000) + '.' + r.id;
     Promise.all([crypto.subtle.digest('SHA-256', bytes('topic:' + code)), sign(ask), sign('ok.' + r.id)]).then(function (x) {
       if (r !== run) return;
       r.topic = 'dsgem/' + hex(x[0]).slice(0, 24);

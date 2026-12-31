@@ -12,6 +12,7 @@
   var W = 300, H = 60, TOP = 140, CX = 150; // the floor is worked out small and shown at double size: cheaper, and chunkier like the arcade
   var floor = document.createElement('canvas'); floor.width = W; floor.height = H;
   var f = floor.getContext('2d'), img = f.createImageData(W, H), px = new Uint32Array(img.data.buffer);
+  var NAME = window.PGEM_LIVE ? 'LIVE' : 'GEMINI';
   var SPEED = 4, TILE = 57, DEPTH = 1.5, REPEAT = 21;
   var ORBS = [[3, -190, 0], [10, 210, 1], [16, -320, 1], [19, 300, 0]];
   function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
@@ -34,10 +35,10 @@
     s.font = '700 84px ui-monospace, "Roboto Mono", "Droid Sans Mono", monospace'; s.textAlign = 'center';
     if ('letterSpacing' in s) s.letterSpacing = '8px';
     s.lineJoin = 'round'; s.shadowColor = '#3ef0ff'; s.shadowBlur = 16; s.strokeStyle = '#9b5cff'; s.lineWidth = 8;
-    s.strokeText('GEMINI', 304, 84); s.shadowBlur = 0;
+    s.strokeText(NAME, 304, 84); s.shadowBlur = 0;
     var chrome = s.createLinearGradient(0, 20, 0, 88);
     chrome.addColorStop(0, '#fff'); chrome.addColorStop(0.45, '#3ef0ff'); chrome.addColorStop(0.55, '#2a6bff'); chrome.addColorStop(1, '#fff');
-    s.fillStyle = chrome; s.fillText('GEMINI', 304, 84);
+    s.fillStyle = chrome; s.fillText(NAME, 304, 84);
   })(still.getContext('2d'));
 
   function draw(travel) {
