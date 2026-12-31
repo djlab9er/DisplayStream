@@ -1,14 +1,21 @@
 package app.displaystream.gemini
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -24,6 +31,7 @@ import java.util.concurrent.TimeUnit
 object PhoneNotes {
     const val FUNCTION = "send_to_phone"
     private const val MAX = 30
+    private const val GONE = "app.displaystream.gemini.NOTE_GONE"
     private const val CHANNEL = "sent2" // a channel's importance can't be raised later, so a new one replaced "sent"
 
     class Note(val id: Int, val at: Long, val title: String, val text: String, val url: String?)
@@ -46,6 +54,15 @@ object PhoneNotes {
                 enableVibration(true) // so it is noticed, and Android only shows a banner for one that buzzes or sounds
                 vibrationPattern = longArrayOf(0, 180, 120, 180)
             })
+        // Hears about notifications swiped away or removed by something else (not about ones that were tapped).
+        val gone = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val s = (System.currentTimeMillis() - i.getLongExtra("at", 0)) / 1000
+                log("Notification \"${i.getStringExtra("title")}\": dismissed ${s} s after it was sent")
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(gone, IntentFilter(GONE), Context.RECEIVER_NOT_EXPORTED)
+        else app.registerReceiver(gone, IntentFilter(GONE))
     }
 
     val declaration: JSONObject = JSONObject().put("type", "function").put("name", FUNCTION)
@@ -102,14 +119,44 @@ object PhoneNotes {
         nm.notify(n.id, Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(n.title).setContentText(n.text).setStyle(Notification.BigTextStyle().bigText(n.text))
             .setContentIntent(open(n)).setAutoCancel(true)
+            .setDeleteIntent(PendingIntent.getBroadcast(app, n.id,
+                Intent(GONE).setPackage(app.packageName).putExtra("title", n.title).putExtra("at", n.at),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setGroup("note${n.id}") // not bundled with the "running" notification
             .build())
-        // Ask Android whether it is really there, to explain "I didn't get one".
-        Handler(Looper.getMainLooper()).postDelayed({
-            log("Notification: ${if (nm.activeNotifications.any { it.id == n.id }) "showing on the phone" else "not showing 1 s after it was sent"}")
-        }, 1000)
+        // Ask Android what it did with it, to explain "I didn't get one".
+        val h = Handler(Looper.getMainLooper())
+        h.postDelayed({ log("Notification after 1 s: ${describe(nm, n.id)}. ${phoneState(nm)}") }, 1000)
+        h.postDelayed({ log("Notification after 15 s: ${describe(nm, n.id)}") }, 15_000)
         return true
     }
+
+    /** Whether the notification is there, whether Android put it in a bundle, and what else of this app is showing. */
+    private fun describe(nm: NotificationManager, id: Int): String = try {
+        val all = nm.activeNotifications
+        val me = all.firstOrNull { it.id == id && it.notification.channelId == CHANNEL }
+        val others = all.filter { it !== me }.map {
+            (it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.take(30) ?: "untitled") +
+                if (it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) " (bundle)" else ""
+        }
+        (if (me == null) "NOT showing" else "showing" + if (me.overrideGroupKey != null) ", bundled by Android" else ", on its own") +
+            "; also showing: ${others.ifEmpty { listOf("nothing") }.joinToString()}"
+    } catch (e: Exception) { "can't tell (${e.message})" }
+
+    /** Settings that decide whether a notification buzzes and pops up. */
+    private fun phoneState(nm: NotificationManager): String = try {
+        val ch = nm.getNotificationChannel(CHANNEL)
+        val screen = app.getSystemService(PowerManager::class.java).isInteractive
+        val locked = app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val ringer = when (app.getSystemService(AudioManager::class.java).ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "silent"; AudioManager.RINGER_MODE_VIBRATE -> "vibrate"; else -> "ring"
+        }
+        val dnd = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val cooldown = try { when (Settings.System.getInt(app.contentResolver, "notification_cooldown_enabled")) { 0 -> "off"; else -> "on" } }
+            catch (e: Exception) { "unknown" }
+        "Importance ${ch?.importance}, vibration ${if (ch?.shouldVibrate() == true) "on" else "off"}, ringer $ringer, do not disturb ${if (dnd) "on" else "off"}, " +
+            "cooldown $cooldown, screen ${if (screen) "on" else "off"}${if (locked) ", locked" else ""}"
+    } catch (e: Exception) { "Phone state unknown (${e.message})" }
 
     fun all(): List<Note> = try {
         val a = JSONArray(prefs().getString("sent", "[]"))
