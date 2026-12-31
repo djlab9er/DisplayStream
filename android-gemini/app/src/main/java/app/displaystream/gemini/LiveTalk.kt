@@ -160,6 +160,7 @@ class LiveTalk(
         if (fallback < 2) put("tools", JSONArray().apply {
             HomeTools.declarations().forEach { put(it) }
             put(LOOK_DECLARATION)
+            put(PhoneNotes.declaration)
             if (fallback == 0) put(JSONObject().put("type", "google_search"))
         })
         if (fallback == 0) {
@@ -291,7 +292,9 @@ class LiveTalk(
                 "Call it whenever the wearer asks about something in front of them, like 'what am I looking at', 'what does this say' or " +
                 "'which of these should I pick'. Call it right away without saying anything first, and pass their question on in full. " +
                 "Then tell them the answer in your own words. For more questions about the same thing, call it with new_photo false. " +
-                "Never guess what they see, and say so briefly if the photo didn't work."
+                "Never guess what they see, and say so briefly if the photo didn't work. " +
+                "The wearer can't tap or read links here. When they want a link or want to keep something, use send_to_phone, then say in a few words " +
+                "what you sent. If the result says a web search was sent, say it's a search, not a direct link."
         const val LOOK = "look"
         /** Pictures sent into the conversation itself (input.video.append) were ignored by gemini-live-1, so a photo is looked at separately. */
         private val LOOK_DECLARATION = JSONObject().put("type", "function").put("name", LOOK)

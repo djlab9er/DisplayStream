@@ -318,6 +318,9 @@ class MainActivity : AppCompatActivity() {
         // If a launcher code is saved, make sure the listener is running whenever the app is opened.
         if (KeepAliveService.launcherCode(this).isNotEmpty()) KeepAliveService.start(this)
 
+        // ----- Sent from Live -----
+        sentCard = card()
+
         // ----- One-time setup and updates -----
         val setup = card(
             label("Needed once, and again only if the glasses stop connecting.", 14f, MUTED),
@@ -360,6 +363,8 @@ class MainActivity : AppCompatActivity() {
             addView(statusCard, lp(18))
             addView(section("Google Home"), lp(26))
             addView(homeCard, lp(10))
+            addView(section("Sent from Live"), lp(26))
+            addView(sentCard, lp(10))
             addView(section("Gemini"), lp(26))
             addView(settings, lp(10))
             addView(section("Open from glasses"), lp(26))
@@ -414,6 +419,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         AppLog.onChange = { logView.text = AppLog.text().ifEmpty { "Nothing yet." } }
+        PhoneNotes.onChange = { runOnUiThread { renderSent() } }
+        renderSent()
         render(Glasses.link)
         AppLog.onChange?.invoke()
         refreshHome()
@@ -529,6 +536,34 @@ class MainActivity : AppCompatActivity() {
     private fun rateText(v: Float) = String.format(Locale.US, "%.1f×", v)
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private lateinit var sentCard: LinearLayout
+
+    private fun renderSent() {
+        sentCard.removeAllViews()
+        val notes = PhoneNotes.all()
+        if (notes.isEmpty()) {
+            sentCard.addView(label("Say \"send that to my phone\" in Live, and links and notes show up here.", 14f, MUTED))
+            return
+        }
+        val day = java.text.SimpleDateFormat("MMM d, h:mm a", Locale.US)
+        notes.forEachIndexed { i, n ->
+            sentCard.addView(label(n.title, 16f, TEXT, bold = true), lp(if (i == 0) 0 else 18))
+            if (n.text.isNotEmpty()) sentCard.addView(label(n.text, 14f, MUTED).apply { setTextIsSelectable(true) }, lp(2))
+            sentCard.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label(day.format(java.util.Date(n.at)), 12f, GREY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                fun act(t: String, color: Int, tap: () -> Unit) = addView(label(t, 14f, color, bold = true).apply {
+                    gravity = Gravity.CENTER; minHeight = dp(48); setPadding(dp(14), 0, dp(14), 0)
+                    setOnClickListener { tap() }
+                })
+                if (n.url != null) act(if (n.url.startsWith("https://www.google.com/search")) "Search" else "Open link", CYAN) {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(n.url))) } catch (_: Exception) { toast("No app can open this link") }
+                }
+                act("Delete", MUTED) { PhoneNotes.remove(n.id) }
+            })
+        }
+    }
 
     /** [typed] = what is in the field being edited right now. */
     private fun renderLauncher(typed: String) {
