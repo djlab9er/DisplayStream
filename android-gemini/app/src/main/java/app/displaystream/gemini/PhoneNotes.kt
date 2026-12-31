@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -22,7 +24,7 @@ import java.util.concurrent.TimeUnit
 object PhoneNotes {
     const val FUNCTION = "send_to_phone"
     private const val MAX = 30
-    private const val CHANNEL = "sent"
+    private const val CHANNEL = "sent2" // a channel's importance can't be raised later, so a new one replaced "sent"
 
     class Note(val id: Int, val at: Long, val title: String, val text: String, val url: String?)
 
@@ -36,9 +38,13 @@ object PhoneNotes {
 
     fun init(c: Context) {
         app = c.applicationContext
-        app.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Sent from Gemini Live", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        val nm = app.getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("sent")
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Sent from Gemini Live", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null) // the phone's sound plays in the glasses, in the middle of the conversation
+                enableVibration(true) // so it is noticed, and Android only shows a banner for one that buzzes or sounds
+                vibrationPattern = longArrayOf(0, 180, 120, 180)
             })
     }
 
@@ -92,10 +98,16 @@ object PhoneNotes {
 
     private fun notify(n: Note): Boolean {
         val nm = app.getSystemService(NotificationManager::class.java)
-        if (!nm.areNotificationsEnabled()) return false
+        if (!nm.areNotificationsEnabled() || nm.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         nm.notify(n.id, Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_tile)
             .setContentTitle(n.title).setContentText(n.text).setStyle(Notification.BigTextStyle().bigText(n.text))
-            .setContentIntent(open(n)).setAutoCancel(true).build())
+            .setContentIntent(open(n)).setAutoCancel(true)
+            .setGroup("note${n.id}") // not bundled with the "running" notification
+            .build())
+        // Ask Android whether it is really there, to explain "I didn't get one".
+        Handler(Looper.getMainLooper()).postDelayed({
+            log("Notification: ${if (nm.activeNotifications.any { it.id == n.id }) "showing on the phone" else "not showing 1 s after it was sent"}")
+        }, 1000)
         return true
     }
 
