@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "Air-Paint",
+  "description": "Draw in the air with the Neural Band.",
+  "appearance": {
+    "theme_color": "#D6457F",
+    "icon": {
+      "src": "../icons/paint.svg",
+      "type": "monochrome"
+    }
+  }
+}
