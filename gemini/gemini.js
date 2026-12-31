@@ -9,7 +9,7 @@
   // Keep in step with RELAYS in LaunchListener.kt.
   var RELAYS = window.PGEM_RELAYS || { emqx: 'wss://broker.emqx.io:8084/mqtt', hivemq: 'wss://broker.hivemq.com:8884/mqtt' };
   var ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  var KEY = 'pgem.code'; // shared by both pages: same site, same storage, so one code in the phone app is enough
+  var KEY = 'pgem.code'; // the glasses keep separate storage for each web app, so Gemini and Gemini Live each have their own
   var LIVE = !!window.PGEM_LIVE; // live.html: skip the menu and open the Live conversation
   var WHAT = LIVE ? 'Live' : 'Gemini';
   var $ = function (id) { return document.getElementById(id); };

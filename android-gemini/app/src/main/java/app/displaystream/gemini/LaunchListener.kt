@@ -21,12 +21,13 @@ import java.util.concurrent.TimeUnit
  * refuses some mobile networks.
  */
 class LaunchListener(
-    code: String,
+    /** One launcher code per web app on the glasses (each keeps its own), separated by a space. */
+    codes: String,
     private val log: (String) -> Unit,
     relays: Map<String, String> = RELAYS,
     private val onLaunch: (live: Boolean) -> Unit,
 ) {
-    private val words = LaunchWords(code)
+    private val words = codes.split(" ").filter { it.isNotEmpty() }.distinct().map { LaunchWords(it) }
     private val client = OkHttpClient.Builder().pingInterval(30, TimeUnit.SECONDS).build()
     private val worker = Executors.newSingleThreadScheduledExecutor()
     private val links = relays.map { (name, url) -> Link(name, url) }
@@ -63,7 +64,7 @@ class LaunchListener(
         }
     }
 
-    private fun heard(link: Link, text: String) {
+    private fun heard(link: Link, words: LaunchWords, text: String) {
         when (val ask = words.read(text, System.currentTimeMillis() / 1000)) {
             is LaunchWords.Ask.Go -> {
                 link.send(Mqtt.publish(words.okTopic, words.ok(ask.id)))
@@ -108,7 +109,7 @@ class LaunchListener(
                 Mqtt.CONNACK -> {
                     val refused = p.body.getOrNull(1)?.toInt() ?: -1
                     if (refused != 0) return lost("$name refused $refused")
-                    send(Mqtt.subscribe(words.topic))
+                    words.forEach { send(Mqtt.subscribe(it.topic)) }
                 }
                 Mqtt.SUBACK -> {
                     if (p.body.lastOrNull() == 0x80.toByte()) return lost("$name refused the channel")
@@ -116,7 +117,7 @@ class LaunchListener(
                     ping()
                     report("")
                 }
-                Mqtt.PUBLISH -> Mqtt.message(p)?.let { (t, text) -> if (t == words.topic) heard(this, text) }
+                Mqtt.PUBLISH -> Mqtt.message(p)?.let { (t, text) -> words.find { it.topic == t }?.let { heard(this, it, text) } }
             }
         }
 
