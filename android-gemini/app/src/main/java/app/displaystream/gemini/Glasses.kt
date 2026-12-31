@@ -444,12 +444,13 @@ object Glasses {
             // Retro title art floats above the frosted card (its black parts are see-through on the lens).
             image(bitmap = banner, sizePreset = ImageSize.FILL)
             flexBox(direction = Direction.COLUMN, gap = 12, padding = 22, background = FlexBoxBackground.CARD) {
-                text(note ?: "Look at something, then pinch.", style = TextStyle.BODY, color = TextColor.SECONDARY)
-                // One row: the glasses shrink every button to its icon, except the selected one.
+                text(note ?: "Swipe to choose, pinch to start.", style = TextStyle.BODY, color = TextColor.SECONDARY)
+                // One row: the glasses shrink every button to its icon, except the selected one. They don't tell the app which one
+                // that is, so the text above can't follow it; the labels say what each does instead. Room for about 10 letters.
                 buttonGroup {
                     askButtons()
-                    button("Live", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
-                    button("Devices", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
+                    button("Live chat", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
+                    button("My lights", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                         onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                 }
             }
@@ -761,9 +762,9 @@ object Glasses {
     }
 
     private fun com.meta.wearable.dat.display.views.ButtonGroupScope.askButtons() {
-        button("Speak", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
+        button("Ask aloud", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
             onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
-        button("Look", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
+        button("What's this?", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
         button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
     }
 
