@@ -93,6 +93,38 @@ class LiveTalk(
 
     private val audio = context.getSystemService(AudioManager::class.java)
 
+    // ----- How each answer was played, to explain "the voice was cut off" -----
+    /** Sound received but not yet handed to the player, in bytes. */
+    private val queued = java.util.concurrent.atomic.AtomicLong(0)
+    /** Samples handed to the player since it was last emptied. */
+    @Volatile private var written = 0L
+    /** Bytes of audible voice in the answer being played. */
+    @Volatile private var answerBytes = 0L
+    @Volatile private var longestGap = 0L
+    private var underruns = 0
+
+    private fun ms(bytes: Long) = bytes * 1000 / (RATE_OUT * 2)
+    /** Sound the player has but hasn't played. */
+    private fun unplayed(): Long = try { (written - track.playbackHeadPosition).coerceAtLeast(0) * 1000 / RATE_OUT } catch (e: IllegalStateException) { 0 }
+
+    private fun noteCut(why: String) {
+        if (answerBytes == 0L) return
+        val left = unplayed() + ms(queued.get().coerceAtLeast(0))
+        if (talking || left > 400) log("Voice cut off: $why, up to $left ms not played")
+        answerBytes = 0; longestGap = 0
+    }
+
+    /** Once an answer is over: how long it was, whether the sound stuttered, and whether its end got stuck in the player. */
+    private suspend fun watchAnswers() {
+        while (!closing) {
+            delay(200)
+            if (answerBytes == 0L || held || System.currentTimeMillis() - lastVoiceAt < 1500) continue
+            val u = track.underrunCount
+            log("Voice: ${ms(answerBytes) / 100 / 10.0} s played, longest gap $longestGap ms, ${u - underruns} stutters, ${unplayed()} ms stuck at the end")
+            underruns = u; answerBytes = 0; longestGap = 0
+        }
+    }
+
     /** Prefer the glasses when several Bluetooth speakers are connected; otherwise leave the choice to Android. */
     private fun preferGlasses() {
         val out = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -119,15 +151,19 @@ class LiveTalk(
     fun open() {
         preferGlasses()
         track.play()
+        scope.launch { watchAnswers() }
         scope.launch {
             var voiced = 0
             for (piece in voice) {
                 val (made, chunk) = piece
+                queued.addAndGet(-chunk.size.toLong())
                 while (held) delay(30)
                 if (made != epoch) continue // dropped while it waited
                 // The stream also carries silence, so judge by loudness whether Gemini is really talking.
                 if (rmsOf(chunk) > 60) {
                     val now = System.currentTimeMillis()
+                    if (answerBytes > 0) longestGap = maxOf(longestGap, now - lastVoiceAt)
+                    answerBytes += chunk.size
                     lastVoiceAt = now
                     val before = voiced
                     voiced += chunk.size
@@ -135,7 +171,9 @@ class LiveTalk(
                     // Piece length + our buffer + Bluetooth delay to the glasses.
                     talkingUntil = now + chunk.size * 1000L / (RATE_OUT * 2) + 700
                 }
-                if (track.write(chunk, 0, chunk.size) < 0) { finish("sound output failed"); break }
+                val n = track.write(chunk, 0, chunk.size)
+                if (n < 0) { finish("sound output failed"); break }
+                written += n / 2
             }
         }
         val req = Request.Builder().url(URL).header("x-goog-api-key", key).build()
@@ -184,16 +222,17 @@ class LiveTalk(
     @Volatile private var skipUntil = 0L
 
     /** Stop talking right now. */
-    fun hush() {
+    fun hush(why: String = "you spoke") {
+        noteCut(why)
         skipUntil = System.currentTimeMillis() + 1500
         dropVoice()
-        try { track.pause(); track.flush(); if (!held) track.play() } catch (x: IllegalStateException) {}
+        try { track.pause(); track.flush(); written = 0; if (!held) track.play() } catch (x: IllegalStateException) {}
     }
 
     /** Forget voice that hasn't been played yet. */
     fun dropVoice() {
         epoch++
-        while (voice.tryReceive().isSuccess) { /* drop what was queued */ }
+        while (true) { val p = voice.tryReceive().getOrNull() ?: break; queued.addAndGet(-p.second.size.toLong()) }
         talkingUntil = 0L
     }
 
@@ -203,9 +242,10 @@ class LiveTalk(
      */
     suspend fun hold() {
         withTimeoutOrNull(2500) { while (talking) delay(50) }
+        noteCut("a photo is coming")
         held = true
         dropVoice()
-        try { track.pause(); track.flush() } catch (x: IllegalStateException) {}
+        try { track.pause(); track.flush(); written = 0 } catch (x: IllegalStateException) {}
     }
 
     fun release() {
@@ -225,10 +265,14 @@ class LiveTalk(
             "output.audio.append" -> {
                 ready.complete(null)
                 val d = e.optString("data")
-                if (d.isNotEmpty() && !closing && System.currentTimeMillis() >= skipUntil) voice.trySend(epoch to Base64.decode(d, Base64.DEFAULT))
+                if (d.isNotEmpty() && !closing && System.currentTimeMillis() >= skipUntil) {
+                    val sound = Base64.decode(d, Base64.DEFAULT)
+                    queued.addAndGet(sound.size.toLong())
+                    voice.trySend(epoch to sound)
+                }
             }
             "output.audio.start" -> skipUntil = 0L
-            "output.interrupted" -> hush()
+            "output.interrupted" -> hush("Google stopped the answer")
             "output.transcript.start" -> { fromUser[id] = e.optString("source") == "user"; words[id] = StringBuilder() }
             "output.transcript.delta" -> {
                 val t = e.optString("text")
@@ -271,6 +315,7 @@ class LiveTalk(
 
     /** Ends the conversation (and the billing) and frees the sound output. */
     fun close() {
+        noteCut("Live ended")
         if (closing) return
         closing = true
         held = false
