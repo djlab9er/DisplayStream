@@ -456,8 +456,9 @@ object Glasses {
                 // One row: the glasses shrink every button to its icon, except the selected one. They don't tell the app which one
                 // that is, so the text above can't follow it; the labels say what each does instead. Room for about 10 letters.
                 buttonGroup {
+                    button("Live chat", style = ButtonStyle.PRIMARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE,
+                        onClick = { startLive() }, actionRole = ActionRole.PRIMARY)
                     askButtons()
-                    button("Live chat", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
                     button("My lights", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                         onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                 }
@@ -770,8 +771,7 @@ object Glasses {
     }
 
     private fun com.meta.wearable.dat.display.views.ButtonGroupScope.askButtons() {
-        button("Ask aloud", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
-            onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
+        // No Speak: Live does the same and much faster. Mode.SPEAK is still what Follow-up uses.
         button("What's this?", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
         button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
     }
