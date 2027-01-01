@@ -43,6 +43,8 @@ object LiveWords {
         Regex("\\b(what's|what is|what are) (this|these)( thing| things)?( here)?$"),
         Regex("\\bwhat (kind|type|sort|brand|color|colour) (of \\w+ )?(is|are) $THIS$"),
         Regex("^((hey|okay|ok|so|and|now|gemini|please|just|can|could|will|would|you) )*(take a look|look at $THIS|read ($THIS|the $THING))( $THING)?( at $THIS)?( for me)?( please)?$"),
+        // Not "that", and no language except English: those are usually about something just said.
+        Regex("^((hey|okay|ok|so|and|now|gemini|please|just|can|could|will|would|you) )*translate (this|these|the $THING|what (this|it) says)( $THING)?( (in)?to english)?( for me)?( please)?$"),
     )
 
     /**
@@ -55,7 +57,7 @@ object LiveWords {
     }
 
     private val READING = setOf("read", "reads", "say", "says", "said", "text", "written", "writing", "wrote", "word", "words", "spell", "sign",
-        "signs", "label", "labels", "note", "menu", "list", "letter", "page", "screen", "price", "prices", "number", "numbers", "instructions")
+        "signs", "label", "labels", "note", "menu", "list", "letter", "page", "screen", "price", "prices", "number", "numbers", "instructions", "translate", "translation")
 
     /** Probably needs the photo's fine print, so it's worth a slightly bigger file. */
     fun needsSharpText(question: String) = words(question).any { it in READING }

@@ -14,6 +14,12 @@ class Talk(val id: Long, val kind: String, val turns: MutableList<Turn> = mutabl
     val title: String get() =
         (turns.firstOrNull { it.who == Turn.YOU } ?: turns.firstOrNull())?.text?.lineSequence()?.firstOrNull()?.trim().orEmpty().ifEmpty { kind }
 
+    /** Gemini's first real line for the list, rather than a "Let me see..." said while it looks something up. */
+    val preview: String? get() {
+        val said = turns.filter { it.who == Turn.GEMINI && !it.text.startsWith(title) }.map { it.text }
+        return said.firstOrNull { !it.endsWith("...") && !it.endsWith("…") } ?: said.firstOrNull()
+    }
+
     /** True if every word typed is somewhere in the conversation. */
     fun matches(query: String): Boolean {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }

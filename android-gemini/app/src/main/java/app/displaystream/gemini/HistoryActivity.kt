@@ -148,8 +148,8 @@ class HistoryActivity : AppCompatActivity() {
             val asked = t.turns.count { it.who == Turn.YOU }
             addView(label(SimpleDateFormat("h:mm a", Locale.US).format(Date(t.id)) + " · " + t.kind + if (asked > 1) " · $asked questions" else "", 12f, MainActivity.MUTED))
             addView(label(t.title, 16f, MainActivity.TEXT, bold = true).apply { if (!open) { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } }, lp(3))
-            if (!open) t.turns.firstOrNull { it.who == Turn.GEMINI && !it.text.startsWith(t.title) }?.let {
-                addView(label(it.text, 14f, MainActivity.MUTED).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, lp(3))
+            if (!open) t.preview?.let {
+                addView(label(it, 14f, MainActivity.MUTED).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, lp(3))
             }
         }
         card.addView(head)

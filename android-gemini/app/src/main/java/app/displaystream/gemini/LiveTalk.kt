@@ -297,7 +297,8 @@ class LiveTalk(
                 "the available devices or ask. " +
                 "You can't see by yourself, but your look function takes a photo through the glasses' camera and tells you what the answer is. " +
                 "Call it whenever the wearer asks about something in front of them, like 'what am I looking at', 'what does this say' or " +
-                "'which of these should I pick'. Call it right away without saying anything first, and pass their question on in full. " +
+                "'which of these should I pick'. When they say 'this', as in 'translate this' or 'read this', and nothing in the conversation fits, " +
+                "they mean what they're looking at: look, don't ask what they mean. Call it right away without saying anything first, and pass their question on in full. " +
                 "Then tell them the answer in your own words. For more questions about the same thing, call it with new_photo false. " +
                 "Never guess what they see, and say so briefly if the photo didn't work. " +
                 "The wearer can't tap or read links here. When they want a link or want to keep something, use send_to_phone, then say in a few words " +

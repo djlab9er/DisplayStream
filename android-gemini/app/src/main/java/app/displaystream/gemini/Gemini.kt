@@ -134,7 +134,10 @@ object Gemini {
             when (mode) {
                 Mode.TRANSLATE -> append(BASE + "Read all visible text in the photo, translate it into clear English, and highlight prices, key items or warnings. Be brief.")
                 Mode.SPEAK -> append("$PROMPT The attached audio is the person's spoken question about what they are looking at. Answer that question directly, using up-to-date web knowledge if it helps. If they ask to see pictures or kinds of something, list them in pictures; the photos are shown separately, so keep the text short.")
-                Mode.LOOK -> append(PROMPT)
+                // Look sends a strongly compressed photo (see Glasses.capture), so unreadable text is not the wearer's fault.
+                Mode.LOOK -> append("$PROMPT The photo is strongly compressed to save time, so small text can look blurry even when nothing moved. " +
+                    "Never ask the person to hold still or retake it. Don't guess at text you can't read; if that text is the main thing in view, " +
+                    "make one bullet exactly: \"Small text? Ask Live to read it.\"")
             }
             if (prev != null && mode == Mode.SPEAK)
                 append("\nContext from the previous answer on the display: ${prev.headline} - ${prev.bullets.joinToString("; ")}")
