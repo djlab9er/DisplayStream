@@ -49,6 +49,12 @@ class HistoryStoreTest {
         assertFalse(t.matches("knife fork"))
     }
 
+    @Test fun previewSkipsFillers() {
+        val t = Talk(1, "Live", mutableListOf(Turn("you", "Can you read this?"), Turn("gemini", "Hmm... let's see..."), Turn("gemini", "It says hello.")))
+        assertEquals("It says hello.", t.preview)
+        assertEquals(null, Talk(1, "Look", mutableListOf(Turn("gemini", "STOVE\n• A pan"))).preview)
+    }
+
     @Test fun newestFirstAndOldestDropped() {
         val s = HistoryStore(tmp.root, max = 3)
         for (i in listOf(5L, 900L, 20L, 1000L, 7L)) recorder(s, i).heard("Talk $i")
