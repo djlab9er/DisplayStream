@@ -456,8 +456,9 @@ object Glasses {
                 // One row: the glasses shrink every button to its icon, except the selected one. They don't tell the app which one
                 // that is, so the text above can't follow it; the labels say what each does instead. Room for about 10 letters.
                 buttonGroup {
+                    button("Live chat", style = ButtonStyle.PRIMARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE,
+                        onClick = { startLive() }, actionRole = ActionRole.PRIMARY)
                     askButtons()
-                    button("Live chat", style = ButtonStyle.SECONDARY, iconName = IconName.THREE_DOT_SPEECH_BUBBLE, onClick = { startLive() })
                     button("My lights", style = ButtonStyle.SECONDARY, iconName = IconName.LIGHT_BULB,
                         onClick = { say("Tap received: devices"); mainHandler.post { openDevices() } })
                 }
@@ -770,8 +771,7 @@ object Glasses {
     }
 
     private fun com.meta.wearable.dat.display.views.ButtonGroupScope.askButtons() {
-        button("Ask aloud", style = ButtonStyle.PRIMARY, iconName = IconName.SPEECH_BUBBLE,
-            onClick = { ask(Mode.SPEAK) }, actionRole = ActionRole.PRIMARY)
+        // No Speak: Live does the same and much faster. Mode.SPEAK is still what Follow-up uses.
         button("What's this?", style = ButtonStyle.SECONDARY, iconName = IconName.EYE, onClick = { ask(Mode.LOOK) })
         button("Translate", style = ButtonStyle.SECONDARY, iconName = IconName.GLOBE_WESTERN_HEMISPHERE, onClick = { ask(Mode.TRANSLATE) })
     }
@@ -1259,7 +1259,9 @@ object Glasses {
     private suspend fun capture(s: DeviceSession, voice: Boolean, skipPhoto: Boolean = false, translate: Boolean = false): Capture {
         ensure(Permission.CAMERA)
         if (voice) ensure(Permission.MICROPHONE)
-        smallPhoto = false // the question may be about text, see livePhoto
+        // Look only describes things, so strong compression will do: on Jan 1 a default photo took 7 s, Live's small ones 2 to 3 s.
+        // Translate reads text, and a spoken question may be about text, so those keep the sharper default (see livePhoto).
+        smallPhoto = !voice && !translate
         if (skipPhoto) return streamCapture(s, voice, skipPhoto = true)
         val wav = if (voice) streamCapture(s, voice = true, skipPhoto = true).wav else null
         // Meta's known-issues page: "Do not combine capture with display capabilities." So take the lens away
@@ -1350,7 +1352,7 @@ object Glasses {
         say("Photo sizes offered: $sizes")
     }
 
-    /** Set per ask: Look/Speak use small photos, Translate the default. */
+    /** Set per photo: true for Look and most of Live, false where text has to be readable. */
     private var smallPhoto = false
 
     /**
