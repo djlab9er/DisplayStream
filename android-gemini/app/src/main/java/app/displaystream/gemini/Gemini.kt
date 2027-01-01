@@ -15,7 +15,9 @@ import java.util.concurrent.TimeUnit
 
 enum class Mode { LOOK, SPEAK, TRANSLATE }
 
-data class Answer(val headline: String, val bullets: List<String>, val spoken: String, val pictures: List<String> = emptyList())
+data class Answer(val headline: String, val bullets: List<String>, val spoken: String, val pictures: List<String> = emptyList(),
+    /** What the person asked aloud, as Gemini heard it; empty if nothing was asked. */
+    val question: String = "")
 
 object Gemini {
     const val DEFAULT_MODEL = "gemini-4-hydrogen"
@@ -41,6 +43,8 @@ object Gemini {
                 .put("description", "2 or 3 lines, each under 85 characters"))
             .put("spokenSummary", JSONObject().put("type", "STRING")
                 .put("description", "1 or 2 short sentences to read aloud"))
+            .put("question", JSONObject().put("type", "STRING")
+                .put("description", "Only if audio is attached: the person's spoken question, written down word for word. Otherwise empty."))
             .put("pictures", JSONObject().put("type", "ARRAY")
                 .put("items", JSONObject().put("type", "STRING"))
                 .put("description", "Only if the person asks to see pictures, examples, kinds or types of something: " +
@@ -160,6 +164,7 @@ object Gemini {
             (0 until arr.length()).map { arr.getString(it) },
             j.optString("spokenSummary", j.getString("headline")),
             if (pics == null) emptyList() else (0 until pics.length()).map { pics.getString(it) }.filter { it.isNotBlank() },
+            if (audio != null) j.optString("question") else "",
         )
     }
 

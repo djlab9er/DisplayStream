@@ -909,6 +909,7 @@ object Glasses {
                     lastAnswer?.takeIf { System.currentTimeMillis() - lastAt < 120_000 }) { say(it) }
                 say("Gemini: ${a.headline} (${(System.currentTimeMillis() - t0) / 100 / 10.0}s)")
                 lastAnswer = a; lastAt = System.currentTimeMillis(); lastMode = mode
+                History.add(mode, a, followUp)
                 lastPictures = emptyList()
                 answer(a)
                 if (a.pictures.isNotEmpty()) loadPictures(a)
@@ -995,6 +996,7 @@ object Glasses {
         // The glasses' own speech recognition: no camera (no white light), and their speakers keep working.
         val speech = s.addSpeech().fold(onSuccess = { it }, onFailure = { e, _ -> error("speech: ${e.description}") })
         var talk: LiveTalk? = null
+        val record = History.live()
         val jobs = mutableListOf<Job>()
         try {
             jobs += launch { speech.errors.collect { e -> if (e != null) say("Speech error: ${e.description}") } }
@@ -1022,17 +1024,19 @@ object Glasses {
                             if (now == null || !inLook.compareAndSet(false, true)) true to JSONObject().put("error", "Already taking a photo.")
                             else {
                                 looks.incrementAndGet()
+                                record?.note("Looked through the camera")
                                 try { look(s, now, args, lookPhoto, early.getAndSet(null)) } finally {
                                     lookedAt.set(System.currentTimeMillis()); looks.decrementAndGet(); inLook.set(false)
                                 }
                             }
                         } else if (name == PhoneNotes.FUNCTION) {
-                            PhoneNotes.send(args)
+                            PhoneNotes.send(args).also { (failed, _) -> if (!failed) record?.note("Sent to your phone: ${args.optString("title")}") }
                         } else {
                             homeCalls.incrementAndGet()
                             try { HomeTools.run(name, args) } finally { homeCalls.decrementAndGet() }
                         }
-                    })
+                    },
+                    onSaid = { id, text, done -> record?.said(id, text, done) })
                 talk = t
                 t.open()
                 val r = withTimeoutOrNull(12_000) { t.ready.await() ?: "" } ?: "no answer from Google"
@@ -1063,6 +1067,7 @@ object Glasses {
                 if (LiveWords.isStop(text)) { t.hush(); say("Heard: ${text.take(60)} (stopping)"); return }
                 turns++
                 say("Heard: ${text.take(300)}")
+                record?.heard(text)
                 t.hush()
                 t.say(text)
                 // Clearly about what they see: start the camera now. Gemini asks for the photo about 2 s later and gets this one.
@@ -1148,6 +1153,7 @@ object Glasses {
             if (why == "ended by you") null else "Live " + why.take(120)
         } finally {
             talk?.close()
+            record?.end()
             jobs.forEach { it.cancel() }
             HomeWake.release("Live ended")
             try { speech.stop(); s.removeSpeech() } catch (e: Exception) { say("Live: speech stop: ${e.message}") }

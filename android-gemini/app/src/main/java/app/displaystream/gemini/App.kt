@@ -24,6 +24,8 @@ class App : Application() {
         HomeWake.init(this)
         PhoneNotes.log = { AppLog.add(it) }
         PhoneNotes.init(this)
+        History.log = { AppLog.add(it) }
+        History.init(this)
         Glasses.apiKey = { prefs.getString("key", "") ?: "" }
         Glasses.model = { prefs.getString("model", "") ?: "" }
         Glasses.voiceOpensLive = { prefs.getBoolean("voiceLive", false) }

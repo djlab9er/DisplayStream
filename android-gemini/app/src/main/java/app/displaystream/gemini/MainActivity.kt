@@ -43,7 +43,7 @@ import kotlin.coroutines.resume
 
 /** The phone screen: connect button, Gemini settings, glasses launcher, setup shortcuts and the activity log. */
 class MainActivity : AppCompatActivity() {
-    private companion object {
+    internal companion object {
         const val BG = 0xFF0B1020.toInt()
         const val CARD = 0xFF151B30.toInt()
         const val FIELD = 0xFF0F1426.toInt()
@@ -318,6 +318,21 @@ class MainActivity : AppCompatActivity() {
         // If a launcher code is saved, make sure the listener is running whenever the app is opened.
         if (KeepAliveService.launcherCode(this).isNotEmpty()) KeepAliveService.start(this)
 
+        // ----- History -----
+        historyCount = label("", 14f, TEXT)
+        val history = card(historyCount).apply {
+            addView(button("Open history", CYAN) { startActivity(Intent(this@MainActivity, HistoryActivity::class.java)) }, lp(12))
+            addView(android.widget.Switch(this@MainActivity).apply {
+                text = "Save what I ask and Gemini's answers"
+                textSize = 16f
+                setTextColor(TEXT)
+                minHeight = dp(48)
+                isChecked = History.on
+                setOnCheckedChangeListener { _, on -> History.on = on }
+            }, lp(12))
+            addView(label("Saved on this phone only: the newest 300, without photos or sound. Live also hears people near you, so their words can end up here.", 13f, MUTED), lp(4))
+        }
+
         // ----- Sent from Live -----
         sentCard = card()
 
@@ -363,6 +378,8 @@ class MainActivity : AppCompatActivity() {
             addView(statusCard, lp(18))
             addView(section("Google Home"), lp(26))
             addView(homeCard, lp(10))
+            addView(section("History"), lp(26))
+            addView(history, lp(10))
             addView(section("Sent from Live"), lp(26))
             addView(sentCard, lp(10))
             addView(section("Gemini"), lp(26))
@@ -421,6 +438,10 @@ class MainActivity : AppCompatActivity() {
         AppLog.onChange = { logView.text = AppLog.text().ifEmpty { "Nothing yet." } }
         PhoneNotes.onChange = { runOnUiThread { renderSent() } }
         renderSent()
+        ui.launch {
+            val n = kotlinx.coroutines.withContext(Dispatchers.IO) { History.count() }
+            historyCount.text = when (n) { 0 -> "Nothing saved yet."; 1 -> "1 conversation"; else -> "$n conversations" }
+        }
         render(Glasses.link)
         AppLog.onChange?.invoke()
         refreshHome()
@@ -538,6 +559,7 @@ class MainActivity : AppCompatActivity() {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private lateinit var sentCard: LinearLayout
+    private lateinit var historyCount: TextView
 
     private fun renderSent() {
         sentCard.removeAllViews()

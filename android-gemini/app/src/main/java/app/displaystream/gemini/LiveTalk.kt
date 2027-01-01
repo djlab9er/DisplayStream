@@ -57,6 +57,8 @@ class LiveTalk(
     private val onText: (Boolean, String) -> Unit,
     /** Runs a function Gemini called (home control or look): (function, arguments) -> (is it an error?, result). */
     private val onCall: suspend (String, JSONObject) -> Pair<Boolean, JSONObject>,
+    /** Gemini's words for the history: (line id, line so far, is it complete?). Called on a background thread. */
+    private val onSaid: (String, String, Boolean) -> Unit = { _, _, _ -> },
 ) {
     /** Completes with null once the conversation is open, or with what went wrong. */
     val ready = CompletableDeferred<String?>()
@@ -233,12 +235,13 @@ class LiveTalk(
                 if (t.isNotEmpty() && e.optString("transcription_type") != "interim") {
                     val w = words.getOrPut(id) { StringBuilder() }.append(t)
                     onText(fromUser[id] == true, w.toString().trim())
+                    if (fromUser[id] != true) onSaid(id, w.toString(), false)
                 }
             }
             "output.transcript.stop" -> {
                 val gemini = fromUser.remove(id) != true
                 val w = words.remove(id)?.toString()?.trim().orEmpty()
-                if (gemini && w.isNotEmpty()) log("Gemini said: ${w.take(300)}")
+                if (gemini && w.isNotEmpty()) { log("Gemini said: ${w.take(300)}"); onSaid(id, w, true) }
             }
             "function_call" -> call(e)
             "error" -> finish("Google: " + (e.optJSONObject("error")?.optString("message") ?: raw).take(200))
