@@ -1259,7 +1259,9 @@ object Glasses {
     private suspend fun capture(s: DeviceSession, voice: Boolean, skipPhoto: Boolean = false, translate: Boolean = false): Capture {
         ensure(Permission.CAMERA)
         if (voice) ensure(Permission.MICROPHONE)
-        smallPhoto = false // the question may be about text, see livePhoto
+        // Look only describes things, so strong compression will do: on Jan 1 a default photo took 7 s, Live's small ones 2 to 3 s.
+        // Translate reads text, and a spoken question may be about text, so those keep the sharper default (see livePhoto).
+        smallPhoto = !voice && !translate
         if (skipPhoto) return streamCapture(s, voice, skipPhoto = true)
         val wav = if (voice) streamCapture(s, voice = true, skipPhoto = true).wav else null
         // Meta's known-issues page: "Do not combine capture with display capabilities." So take the lens away
@@ -1350,7 +1352,7 @@ object Glasses {
         say("Photo sizes offered: $sizes")
     }
 
-    /** Set per ask: Look/Speak use small photos, Translate the default. */
+    /** Set per photo: true for Look and most of Live, false where text has to be readable. */
     private var smallPhoto = false
 
     /**
