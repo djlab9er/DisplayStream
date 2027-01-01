@@ -46,4 +46,5 @@ dependencies {
     implementation("com.google.android.gms:play-services-home:17.12.0")
     implementation("com.google.android.gms:play-services-home-types:17.12.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // Android's own isn't there in unit tests
 }

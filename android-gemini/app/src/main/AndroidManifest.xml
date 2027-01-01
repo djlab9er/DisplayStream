@@ -44,6 +44,7 @@
             </intent-filter>
         </activity>
         <!-- Shown over the lock screen while Devices on the glasses uses Google Home (see HomeWake.kt). -->
+        <activity android:name=".HistoryActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".HomeWakeActivity"
             android:exported="false"
