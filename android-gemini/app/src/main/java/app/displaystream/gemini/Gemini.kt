@@ -137,7 +137,7 @@ object Gemini {
                 // Look sends a strongly compressed photo (see Glasses.capture), so unreadable text is not the wearer's fault.
                 Mode.LOOK -> append("$PROMPT The photo is strongly compressed to save time, so small text can look blurry even when nothing moved. " +
                     "Never ask the person to hold still or retake it. Don't guess at text you can't read; if that text is the main thing in view, " +
-                    "make one bullet exactly: \"Small text? Use Translate.\"")
+                    "make one bullet exactly: \"Small text? Ask Live to read it.\"")
             }
             if (prev != null && mode == Mode.SPEAK)
                 append("\nContext from the previous answer on the display: ${prev.headline} - ${prev.bullets.joinToString("; ")}")
